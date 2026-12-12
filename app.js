@@ -5,17 +5,12 @@ let rows = [];
 let timer = null;
 
 // ---------- API (Apps Script web app) ----------
-async function api(action, params = {}, post = false) {
+async function api(action, params = {}) {
   if (!cfg.url) throw new Error('Not connected yet. Open Setup.');
-  let r;
-  if (post) {
-    // text/plain avoids a CORS preflight, which Apps Script cannot answer
-    r = await fetch(cfg.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action, secret: cfg.secret, ...params }) });
-  } else {
-    const q = new URLSearchParams({ action, secret: cfg.secret, ...params });
-    r = await fetch(cfg.url + (cfg.url.includes('?') ? '&' : '?') + q);
-  }
+  // Always POST: the secret travels in the body, never in a URL (URLs end up in logs and history).
+  // text/plain avoids a CORS preflight, which Apps Script cannot answer.
+  const r = await fetch(cfg.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action, secret: cfg.secret, ...params }) });
   const data = await r.json().catch(() => ({ error: 'The Sheet did not answer with data (check the URL and deployment access "Anyone").' }));
   if (data.error) throw new Error(data.error);
   return data;
@@ -65,7 +60,7 @@ $('#submit').onclick = async () => {
   b.disabled = true;
   msg($('#n-msg'), 'Sending…');
   try {
-    const r = await api('submit', { title: $('#n-title').value, channel: $('#n-channel').value, minutes: $('#n-min').value, script: $('#n-script').value }, true);
+    const r = await api('submit', { title: $('#n-title').value, channel: $('#n-channel').value, minutes: $('#n-min').value, script: $('#n-script').value });
     msg($('#n-msg'), r.route === 'cloud' ? `Queued for Kaggle (row ${r.row}). It starts within 15 minutes.` : `Queued for the laptop (row ${r.row}).`, 'ok');
     $('#n-title').value = ''; $('#n-script').value = ''; countWords();
   } catch (e) { msg($('#n-msg'), e.message, 'err'); }
