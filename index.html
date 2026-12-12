@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>T2V Studio</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><h1>T2V Studio</h1><span id="sync" class="muted"></span></header>
+
+<main>
+  <section id="v-setup" class="view" hidden>
+    <h2>Connect once</h2>
+    <p class="muted">Paste your Sheet web-app URL and SECRET (the same ones as SHEET_URL and SHEET_SECRET in .env). They stay on this device only.</p>
+    <label>Web-app URL<input id="url" type="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off"></label>
+    <label>Secret<input id="secret" type="password" autocomplete="off"></label>
+    <button id="save">Connect</button>
+    <p id="setup-msg" class="msg"></p>
+  </section>
+
+  <section id="v-new" class="view" hidden>
+    <h2>New video</h2>
+    <label>Title / topic<input id="n-title" maxlength="200" placeholder="Why the Thanksgiving nor'easter stalled"></label>
+    <div class="row">
+      <label>Channel<input id="n-channel" list="channels" placeholder="weather"></label>
+      <label>Minutes<input id="n-min" type="number" min="1" max="60" value="12"></label>
+    </div>
+    <datalist id="channels"><option value="weather"><option value="house-test"></datalist>
+    <label>Script <span class="muted">(paste it to render on Kaggle; leave empty to have the laptop write it)</span>
+      <textarea id="n-script" rows="10" placeholder="Paste your finished script here"></textarea></label>
+    <p class="muted" id="n-count"></p>
+    <button id="submit">Send</button>
+    <p id="n-msg" class="msg"></p>
+  </section>
+
+  <section id="v-queue" class="view" hidden>
+    <div class="row between"><h2>Queue</h2>
+      <select id="filter"><option value="active">Active</option><option value="done">Done</option><option value="failed">Failed</option><option value="all">All</option></select></div>
+    <ul id="jobs"></ul>
+  </section>
+
+  <section id="v-job" class="view" hidden>
+    <button class="link" id="back">‹ Queue</button>
+    <div id="job"></div>
+  </section>
+</main>
+
+<nav>
+  <button data-go="new">＋ New</button>
+  <button data-go="queue">☰ Queue</button>
+  <button data-go="setup">⚙ Setup</button>
+</nav>
+<script src="app.js"></script>
+</body>
+</html>
