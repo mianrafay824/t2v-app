@@ -123,9 +123,10 @@ function openJob(n) {
       ${r.Cost ? `<div class="muted">Cost ${esc(r.Cost)}</div>` : ''}
       <div class="actions">${acts.join('')}</div><p class="msg" id="j-msg"></p></div>
     ${r.Notes ? `<div class="card"><div class="muted">Notes</div><pre>${linkify(r.Notes)}</pre></div>` : ''}
+    ${r.Review ? `<div class="card"><a href="${esc(r.Review)}" target="_blank" rel="noopener">Read the script for review</a></div>` : ''}
     ${r.Doc ? `<div class="card"><a href="${esc(r.Doc)}" target="_blank" rel="noopener">Open script (Google Doc)</a></div>` : ''}
     ${r.Cloud ? `<div class="card"><a href="${esc(r.Cloud)}" target="_blank" rel="noopener">Open Kaggle run</a></div>` : ''}
-    ${s === 'review' ? '<div class="card muted">Read the script on the laptop (Folder in the Sheet) before approving. Facts first.</div>' : ''}
+    ${s === 'review' ? '<div class="card muted">Read the script before approving. Facts first.</div>' : ''}
     ${s === 'done' && !r.Cloud ? '<div class="card muted">Rendered on the laptop: the files are in the folder shown in Notes.</div>' : ''}
     <div id="files"></div>`;
   document.querySelectorAll('#job [data-a]').forEach((b) => (b.onclick = () => act(r, b.dataset.a, b)));
