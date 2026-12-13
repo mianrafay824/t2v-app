@@ -2,6 +2,7 @@
 const $ = (s) => document.querySelector(s);
 const cfg = { url: localStorage.t2vUrl || '', secret: localStorage.t2vSecret || '' };
 let rows = [];
+let caps = {}; // what the deployed Sheet backend supports (sent with list); empty on older deployments
 let timer = null;
 
 // ---------- API (Apps Script web app) ----------
@@ -51,17 +52,27 @@ $('#save').onclick = async () => {
 // ---------- new video ----------
 const countWords = () => {
   const w = ($('#n-script').value.match(/\S+/g) || []).length;
-  $('#n-count').textContent = w ? `${w} words ≈ ${(w / 160).toFixed(1)} min at a normal pace. Renders on Kaggle.` : 'No script: the laptop will write one from the title, then wait for your approval.';
+  const where = route() === 'laptop' ? 'Renders on the laptop after you approve it.' : 'Renders on Kaggle.';
+  $('#n-count').textContent = w ? `${w} words ≈ ${(w / 160).toFixed(1)} min at a normal pace. ${where}` : 'No script: the laptop will write one from the title, then wait for your approval.';
 };
+// the laptop route needs the updated backend (sheet/apps_script.gs with laptopScript); older ones only know Kaggle
+const route = () => (caps.laptopScript && $('#n-script').value.trim() ? $('#n-route').value : '');
+function showRoute() { $('#n-route-wrap').hidden = !caps.laptopScript; countWords(); }
 $('#n-script').oninput = countWords;
+$('#n-route').onchange = countWords;
 countWords();
 $('#submit').onclick = async () => {
   const b = $('#submit');
   b.disabled = true;
   msg($('#n-msg'), 'Sending…');
   try {
-    const r = await api('submit', { title: $('#n-title').value, channel: $('#n-channel').value, minutes: $('#n-min').value, script: $('#n-script').value });
-    msg($('#n-msg'), r.route === 'cloud' ? `Queued for Kaggle (row ${r.row}). It starts within 15 minutes.` : `Queued for the laptop (row ${r.row}).`, 'ok');
+    const p = { title: $('#n-title').value, channel: $('#n-channel').value.trim().toLowerCase(), minutes: $('#n-min').value, script: $('#n-script').value };
+    if (route()) p.route = route();
+    if (p.route === 'laptop' && !p.channel) throw new Error('Pick the channel for a laptop render (the same as the CHANNEL: line in the script).');
+    const r = await api('submit', p);
+    msg($('#n-msg'), r.route === 'cloud' ? `Queued for Kaggle (row ${r.row}). It starts within 15 minutes.`
+      : p.script ? `Sent to the laptop (row ${r.row}). It imports the script, then waits for your approval in Queue.`
+      : `Queued for the laptop (row ${r.row}).`, 'ok');
     $('#n-title').value = ''; $('#n-script').value = ''; countWords();
   } catch (e) { msg($('#n-msg'), e.message, 'err'); }
   b.disabled = false;
@@ -76,6 +87,10 @@ function label(r) {
   if (s === 'failed' || s === 'rejected') return [s, 'failed'];
   if (s === 'review') return [r.Approve === true ? 'approved, waiting' : 'needs review', 'review'];
   if (s === 'cloud') return ['waiting for Kaggle', 'run'];
+  if (s === 'local-script') return ['waiting for the laptop', 'run'];
+  if (s === 'importing') return ['laptop is reading the script', 'run'];
+  if (s === 'writing') return ['laptop is writing the script', 'run'];
+  if (s === 'rendering') return ['rendering', 'run'];
   return [s, 'run'];
 }
 function bucket(r) { const s = st(r); return s === 'done' ? 'done' : s === 'failed' || s === 'rejected' ? 'failed' : s === 'planned' ? 'done' : 'active'; }
@@ -84,7 +99,10 @@ const when = (v) => (v ? new Date(v).toLocaleString([], { dateStyle: 'medium', t
 async function load() {
   $('#sync').textContent = 'syncing…';
   try {
-    rows = (await api('list')).rows.reverse();
+    const d = await api('list');
+    rows = d.rows.reverse();
+    caps = d.capabilities || {};
+    showRoute();
     render();
     $('#sync').textContent = 'updated ' + new Date().toLocaleTimeString([], { timeStyle: 'short' });
   } catch (e) { $('#sync').textContent = ''; $('#jobs').innerHTML = `<li class="msg err">${esc(e.message)}</li>`; }
@@ -118,11 +136,12 @@ function openJob(n) {
       ${r.Cost ? `<div class="muted">Cost ${esc(r.Cost)}</div>` : ''}
       <div class="actions">${acts.join('')}</div><p class="msg" id="j-msg"></p></div>
     ${r.Notes ? `<div class="card"><div class="muted">Notes</div><pre>${linkify(r.Notes)}</pre></div>` : ''}
+    ${r.Files ? `<div class="card"><a href="${esc(r.Files)}" target="_blank" rel="noopener">Open video + upload kit (private Drive folder)</a></div>` : ''}
     ${r.Review ? `<div class="card"><a href="${esc(r.Review)}" target="_blank" rel="noopener">Read the script for review</a></div>` : ''}
-    ${r.Doc ? `<div class="card"><a href="${esc(r.Doc)}" target="_blank" rel="noopener">Open script (Google Doc)</a></div>` : ''}
+    ${r.Doc && r.Doc !== r.Review ? `<div class="card"><a href="${esc(r.Doc)}" target="_blank" rel="noopener">Open script (Google Doc)</a></div>` : ''}
     ${r.Cloud ? `<div class="card"><a href="${esc(r.Cloud)}" target="_blank" rel="noopener">Open Kaggle run</a></div>` : ''}
     ${s === 'review' ? '<div class="card muted">Read the script before approving. Facts first.</div>' : ''}
-    ${s === 'done' && !r.Cloud ? '<div class="card muted">Rendered on the laptop: the files are in the folder shown in Notes.</div>' : ''}
+    ${s === 'done' && !r.Cloud && !r.Files ? '<div class="card muted">Rendered on the laptop: the files are in the folder shown in Notes (phone downloads need DRIVE_REMOTE on the laptop).</div>' : ''}
     <div id="files"></div>`;
   document.querySelectorAll('#job [data-a]').forEach((b) => (b.onclick = () => act(r, b.dataset.a, b)));
 }
@@ -133,7 +152,8 @@ async function act(r, a, b) {
   msg(m, 'Working…');
   try {
     if (a === 'approve') { await update(r.row, { Approve: true }); msg(m, 'Approved. The laptop renders it next.', 'ok'); }
-    if (a === 'retry') { await update(r.row, { Status: r.Doc ? 'cloud' : '', Notes: '' }); msg(m, 'Queued again.', 'ok'); }
+    // a pasted laptop script (Doc = Review) goes back to the laptop, a Kaggle job (Doc only) to Kaggle, a topic to the writer
+    if (a === 'retry') { await update(r.row, { Status: r.Doc && r.Doc === r.Review ? 'local-script' : r.Doc ? 'cloud' : '', Notes: '' }); msg(m, 'Queued again.', 'ok'); }
     if (a === 'files') { showFiles(await api('files', { row: r.row })); msg(m, ''); }
     if (a !== 'files') { await load(); }
   } catch (e) { msg(m, e.message, 'err'); }

@@ -32,8 +32,11 @@
       <label>Channel<input id="n-channel" list="channels" placeholder="weather"></label>
       <label>Minutes<input id="n-min" type="number" min="1" max="60" value="12"></label>
     </div>
-    <datalist id="channels"><option value="weather"><option value="house-test"></datalist>
-    <label>Script <span class="muted">(paste it to render on Kaggle; leave empty to have the laptop write it)</span>
+    <datalist id="channels"><option value="weather"><option value="ancient-dna"><option value="house-test"></datalist>
+    <label id="n-route-wrap" hidden>Render on<select id="n-route">
+      <option value="cloud">Kaggle (cloud, starts within 15 min)</option>
+      <option value="laptop">Laptop (you approve the script first)</option></select></label>
+    <label>Script <span class="muted">(paste a finished script; leave empty to have the laptop write it)</span>
       <textarea id="n-script" rows="10" placeholder="Paste your finished script here"></textarea></label>
     <p class="muted" id="n-count"></p>
     <button id="submit">Send</button>
