@@ -3,6 +3,9 @@ const $ = (s) => document.querySelector(s);
 const cfg = { url: localStorage.t2vUrl || '', secret: localStorage.t2vSecret || '' };
 let rows = [];
 let caps = {}; // what the deployed Sheet backend supports (sent with list); empty on older deployments
+let worker = null; // the laptop worker's last heartbeat {at, state, row}, sent by sheet_worker.py every 2 minutes
+const WORKER_LATE_MS = 6 * 60000;
+let routeTouched = false;
 let timer = null;
 let powerFreshUntil = 0;
 let powerTimeout = null;
@@ -70,9 +73,22 @@ const countWords = () => {
 };
 // the laptop route needs the updated backend (sheet/apps_script.gs with laptopScript); older ones only know Kaggle
 const route = () => (caps.laptopScript && $('#n-script').value.trim() ? $('#n-route').value : '');
-function showRoute() { $('#n-route-wrap').hidden = !caps.laptopScript; countWords(); }
-$('#n-script').oninput = countWords;
-$('#n-route').onchange = countWords;
+function showRoute() {
+  $('#n-route-wrap').hidden = !caps.laptopScript;
+  // newer backends say whether Kaggle is set up (keys + cloudTick trigger); never default a script into a dead route
+  if ('cloudReady' in caps) {
+    $('#n-route option[value=cloud]').textContent = caps.cloudReady ? 'Kaggle (cloud)' : 'Kaggle (not set up yet: jobs would wait)';
+    if (!routeTouched) $('#n-route').value = caps.cloudReady ? 'cloud' : 'laptop';
+  }
+  countWords();
+}
+$('#n-script').oninput = () => {
+  // fill the channel from the script's CHANNEL: line when it is empty, so a pasted script needs no extra typing
+  const m = $('#n-script').value.match(/^[ \t#>*_]*CHANNEL[ \t*_]*[:–-][ \t*_]*([a-z0-9_-]+)/im);
+  if (m && !$('#n-channel').value.trim()) $('#n-channel').value = m[1].toLowerCase();
+  countWords();
+};
+$('#n-route').onchange = () => { routeTouched = true; countWords(); };
 countWords();
 $('#submit').onclick = async () => {
   const b = $('#submit');
@@ -121,18 +137,36 @@ function queuePower(jobs, fresh, now = Date.now()) {
   if (info.some((p) => p.kind === 'unknown')) return ['Can’t confirm you can turn the laptop off. Check the jobs with unknown status.', 'err'];
   return ['Laptop can be off for these queued jobs. Check for any renders started outside T2V Studio.', 'ok'];
 }
+// Is the laptop worker (run.bat) actually running? Only newer backends report it (capabilities.workerHeartbeat).
+function workerState(now = Date.now()) {
+  if (!caps.workerHeartbeat) return null;
+  const at = worker && Date.parse(worker.at);
+  if (!at) return { on: false, text: 'Laptop worker has not checked in yet. Start run.bat on the laptop.' };
+  const mins = Math.max(0, Math.round((now - at) / 60000));
+  if (/^stopped/.test(worker.state || '') || now - at > WORKER_LATE_MS) {
+    return { on: false, text: `Laptop worker is off (last seen ${mins} min ago). Start run.bat on the laptop; laptop jobs wait until then.` };
+  }
+  return { on: true, text: `Laptop worker is on (${mins ? mins + ' min ago' : 'just now'}): ${worker.state || 'running'}.` };
+}
 function renderPower() {
   const fresh = Date.now() < powerFreshUntil;
   const [summary, tone] = queuePower(rows, fresh);
   const queue = $('#power-summary');
   if (queue) msg(queue, summary, tone);
+  const w = fresh ? workerState() : null;
+  const wl = $('#worker-line');
+  if (wl) {
+    const local = rows.some((r) => jobPower(r).kind === 'local');
+    msg(wl, w ? w.text : '', w ? (w.on ? 'ok' : local ? 'err' : '') : '');
+  }
   const panel = $('#j-power');
   if (!panel) return;
   const r = rows.find((x) => x.row === openRow);
   if (!fresh || !r) return msg(panel, 'Laptop requirement unconfirmed. Refresh the queue.', 'err');
   const p = jobPower(r);
   const overdue = p.overdue ? ' Waiting over 30 minutes. Check Apps Script → Executions for cloudTick before retrying.' : '';
-  msg(panel, p.text + overdue, p.overdue || p.kind === 'unknown' ? 'err' : '');
+  const off = p.kind === 'local' && w && !w.on ? ' ' + w.text : '';
+  msg(panel, p.text + overdue + off, p.overdue || off || p.kind === 'unknown' ? 'err' : '');
 }
 function label(r) {
   const s = st(r);
@@ -163,6 +197,7 @@ async function load() {
     clearTimeout(powerTimeout);
     powerTimeout = setTimeout(renderPower, POWER_FRESH_MS + 50);
     caps = d.capabilities || {};
+    worker = d.worker || null;
     showRoute();
     render();
     $('#sync').textContent = 'updated ' + new Date().toLocaleTimeString([], { timeStyle: 'short' });
