@@ -34,7 +34,7 @@
     </div>
     <datalist id="channels"><option value="weather"><option value="ancient-dna"><option value="house-test"></datalist>
     <label id="n-route-wrap" hidden>Render on<select id="n-route">
-      <option value="cloud">Kaggle (cloud, starts within 15 min)</option>
+      <option value="cloud">Kaggle (cloud)</option>
       <option value="laptop">Laptop (you approve the script first)</option></select></label>
     <label>Script <span class="muted">(paste a finished script; leave empty to have the laptop write it)</span>
       <textarea id="n-script" rows="10" placeholder="Paste your finished script here"></textarea></label>
@@ -46,6 +46,7 @@
   <section id="v-queue" class="view" hidden>
     <div class="row between"><h2>Queue</h2>
       <select id="filter"><option value="active">Active</option><option value="done">Done</option><option value="failed">Failed</option><option value="all">All</option></select></div>
+    <p class="msg" id="power-summary" role="status"></p>
     <ul id="jobs"></ul>
   </section>
 
