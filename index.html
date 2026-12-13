@@ -25,6 +25,15 @@
     <p id="setup-msg" class="msg"></p>
   </section>
 
+  <section id="v-now" class="view" hidden>
+    <div class="row between"><h2>Now</h2><button class="ghost small" id="pause" hidden>Pause queue</button></div>
+    <p class="msg" id="now-worker" role="status"></p>
+    <div id="now-job"></div>
+    <div id="now-needs"></div>
+    <div id="now-today" class="card"></div>
+    <p class="msg" id="now-msg" role="status"></p>
+  </section>
+
   <section id="v-new" class="view" hidden>
     <h2>New video</h2>
     <label>Title / topic<input id="n-title" maxlength="200" placeholder="Why the Thanksgiving nor'easter stalled"></label>
@@ -58,6 +67,7 @@
 </main>
 
 <nav>
+  <button data-go="now">◉ Now</button>
   <button data-go="new">＋ New</button>
   <button data-go="queue">☰ Queue</button>
   <button data-go="setup">⚙ Setup</button>

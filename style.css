@@ -25,3 +25,16 @@ pre{white-space:pre-wrap;word-break:break-word;font:13px/1.4 ui-monospace,monosp
 nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
 nav button{flex:1;background:none;color:var(--mut);border-radius:0;padding:14px 0}
 nav button.on{color:var(--fg)}
+button.small{padding:7px 12px;font-size:14px}
+.row.between>button.small{flex:0 0 auto}
+.bar+.row>span:last-child{text-align:right}
+.bar{height:10px;border-radius:6px;background:var(--line);overflow:hidden;margin:10px 0 6px}
+.bar i{display:block;height:100%;background:var(--ok);transition:width .6s}
+.stage{font-weight:600}
+.big{font-size:26px;font-weight:700;line-height:1.1}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;text-align:center}
+.stats .muted{font-size:12px}
+.card.need{border-color:var(--warn);cursor:pointer}
+.card.live{cursor:pointer}
+.pill.paused{background:#4a3a14;color:var(--warn)}
+@media (prefers-reduced-motion:reduce){.bar i{transition:none}}
