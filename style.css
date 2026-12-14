@@ -19,6 +19,10 @@ li .t{font-weight:600}li .m{color:var(--mut);font-size:13px;margin-top:4px}
 .pill{display:inline-block;font-size:12px;padding:2px 8px;border-radius:99px;background:var(--line);margin-right:6px}
 .pill.done{background:#173d2c;color:var(--ok)}.pill.failed{background:#4a1d1d;color:var(--bad)}.pill.review{background:#4a3a14;color:var(--warn)}.pill.run{background:#1b2c4f;color:var(--acc)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+.srow{display:grid;grid-template-columns:8.5em 1fr 4.5em;gap:8px;align-items:center;font-size:14px;margin-top:4px}
+.srow span:last-child{text-align:right;color:var(--mut)}
+.sbar{height:8px;border-radius:5px;background:var(--line);overflow:hidden}.sbar i{display:block;height:100%;background:var(--acc)}
+.badge{display:inline-block;min-width:18px;margin-left:4px;padding:0 5px;border-radius:9px;background:var(--bad);color:#fff;font-size:12px;line-height:18px}
 .card a{color:var(--acc);word-break:break-all}
 .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 pre{white-space:pre-wrap;word-break:break-word;font:13px/1.4 ui-monospace,monospace;margin:0}

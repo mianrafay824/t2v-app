@@ -20,3 +20,13 @@ Needs the `submit` and `files` actions in `sheet/apps_script.gs` of the topic2vi
 - Done (laptop): a link to the job's private Drive folder (video + upload kit), when the laptop has `DRIVE_REMOTE`.
 - Retry sends a failed job back where it came from: a pasted laptop script to the laptop, a Kaggle job to Kaggle.
 - Done (Kaggle): download links for phone-720p.mp4, master-1440p.mp4, thumbnail.png and youtube.txt, with a Copy button for the upload kit.
+- Stats (job screen, after a job ends): total time, where it ran, video length, cost (script writing; rendering is free), and how long
+  each render stage took (voice, picking visuals, shots, captions, final video, thumbnails). The Done list shows "took N min".
+  Needs topic2video's `Stats` column (written by the laptop worker and cloudTick).
+- Move to Kaggle / Move to laptop (job screen): for pasted scripts only, before the laptop starts rendering. Moving a running
+  Kaggle job to the laptop does not stop the Kaggle run; its result is ignored. Needs the `move` action in the Sheet script.
+- Needs you: a red count on the Queue button (and on the installed app's icon where the phone supports it) for scripts waiting
+  for approval, jobs that failed in the last 24 h, and Kaggle jobs not started after 30 minutes. Filter "Needs you" lists them.
+- Phone alerts (Setup): the app cannot push alerts by itself while closed, so alerts go through the free ntfy app.
+  Install ntfy, subscribe to a long topic name only you know, set it as Script Property `NTFY_TOPIC` (Apps Script) and as
+  `NTFY_TOPIC` in the laptop's .env, then tap Send test alert.

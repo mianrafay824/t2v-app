@@ -212,11 +212,12 @@ async function load() {
 $('#filter').onchange = render;
 function render() {
   const f = $('#filter').value;
-  const list = rows.filter((r) => f === 'all' || bucket(r) === f);
+  renderNeeds();
+  const list = rows.filter((r) => (f === 'needs' ? needsYou(r) : f === 'all' || bucket(r) === f));
   $('#jobs').innerHTML = list.length ? list.map((r) => {
     const [t, c] = label(r);
     return `<li data-row="${r.row}"><div class="t">${esc(r.Title || r.Topic)}</div>
-      <div class="m"><span class="pill ${c}">${esc(t)}</span>${esc(r.Channel || '')} · ${esc(r.Minutes || '?')} min · ${esc(when(r.Updated))}</div></li>`;
+      <div class="m"><span class="pill ${c}">${esc(t)}</span>${esc(r.Channel || '')} · ${esc(r.Minutes || '?')} min · ${esc(when(r.Updated))}${tookText(r)}</div></li>`;
   }).join('') : '<li class="muted">Nothing here.</li>';
   document.querySelectorAll('#jobs li[data-row]').forEach((li) => (li.onclick = () => openJob(Number(li.dataset.row))));
 }
@@ -249,6 +250,7 @@ function openJob(n) {
     <div id="files"></div>`;
   renderPower();
   document.querySelectorAll('#job [data-a]').forEach((b) => (b.onclick = () => act(r, b.dataset.a, b)));
+  jobExtras(r);
 }
 
 async function act(r, a, b) {
@@ -275,6 +277,124 @@ function showFiles(d) {
   const c = $('#copy');
   if (c) c.onclick = async () => { await navigator.clipboard.writeText(d.youtube); c.textContent = 'Copied'; };
 }
+
+// ---------- per-video stats (Stats column, written when a job ends) ----------
+function parseStats(r) {
+  try { const x = JSON.parse(r.Stats || ''); return x && typeof x === 'object' && x.v === 1 ? x : null; } catch (e) { return null; }
+}
+const STAGE_NAMES = { narration: 'Voice', pick: 'Picking visuals', shots: 'Building shots', captions: 'Captions', final: 'Final video', thumbs: 'Thumbnails' };
+function dur(sec) {
+  sec = Number(sec);
+  if (!Number.isFinite(sec) || sec < 0) return '?';
+  if (sec < 60) return Math.round(sec) + ' s';
+  const m = Math.round(sec / 60);
+  return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
+}
+const clock = (sec) => { const t = Math.round(Number(sec)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
+function tookText(r) {
+  const x = st(r) === 'done' && parseStats(r);
+  return x && Number.isFinite(Number(x.total_s)) ? ' · took ' + dur(x.total_s) : '';
+}
+function statsHtml(x) {
+  const where = x.where === 'kaggle' ? 'Kaggle' : 'the laptop';
+  const head = [`Took <b>${esc(dur(x.total_s))}</b> on ${where}`];
+  if (Number(x.video_s) > 0) head.push(`video ${esc(clock(x.video_s))}`);
+  const cost = Number(x.cost_usd) || 0;
+  head.push(`cost <b>$${cost.toFixed(2)}</b>` + (cost ? ' (script writing)' : '') + `, rendering is free on ${where}`);
+  const stages = Object.entries(x.stages || {}).filter(([, v]) => Number.isFinite(Number(v)));
+  const most = Math.max(1, ...stages.map(([, v]) => Number(v)));
+  const bars = stages.map(([k, v]) => `<div class="srow"><span>${esc(STAGE_NAMES[k] || k)}</span>
+      <span class="sbar"><i style="width:${Math.max(2, Math.round((100 * v) / most))}%"></i></span><span>${esc(dur(v))}</span></div>`).join('');
+  const steps = Object.entries(x.steps || {}).filter(([, v]) => Number.isFinite(Number(v)))
+    .map(([k, v]) => `${esc(k)} ${esc(dur(v))}`).join(' · ');
+  return `<div class="card"><div class="muted">Stats</div><div>${head.join(' · ')}</div>
+    ${bars ? `<div class="muted" style="margin-top:8px">Render stages</div>${bars}` : ''}
+    ${steps ? `<div class="muted" style="margin-top:8px">Steps: ${steps}</div>` : ''}</div>`;
+}
+
+// ---------- move a job between Kaggle and the laptop ----------
+// Only pasted scripts can move (they have a Doc). A pasted laptop script has Review = Doc; a Kaggle job has Doc only.
+function moveTargets(r) {
+  if (!caps.move || !r.Doc) return [];
+  const s = st(r);
+  const onLaptop = r.Doc === r.Review;
+  const ended = s === 'failed' || s === 'rejected';
+  const out = [];
+  if (s === 'local-script' || s === 'review' || (ended && onLaptop)) out.push('cloud');
+  if (s === 'cloud' || s === 'cloud-queued' || s === 'cloud-rendering' || (ended && !onLaptop)) out.push('laptop');
+  return out;
+}
+function moveQuestion(r, to) {
+  const s = st(r);
+  if (to === 'cloud') {
+    return 'Move this job to Kaggle? It renders there and does not need your laptop.' +
+      (s === 'review' ? ' Your approval on the laptop is cleared.' : '') +
+      (caps.cloudReady === false ? ' Kaggle is not set up yet, so the job would wait.' : '');
+  }
+  return 'Move this job to the laptop? The laptop reads the script, then waits for your Approve.' +
+    (s === 'cloud-queued' || s === 'cloud-rendering' ? ' The Kaggle run is not stopped: it ends on its own and its result is ignored.' : '');
+}
+async function moveJob(r, to, b) {
+  const m = $('#j-msg');
+  if (!confirm(moveQuestion(r, to))) return;
+  const p = { row: r.row, to };
+  if (to === 'laptop' && !String(r.Channel || '').trim()) {
+    const ch = prompt('Which channel? (the same as the CHANNEL: line in the script)', '');
+    if (!ch || !ch.trim()) return;
+    p.channel = ch.trim().toLowerCase();
+  }
+  b.disabled = true;
+  msg(m, 'Moving…');
+  try {
+    const d = await api('move', p);
+    await load();
+    openJob(r.row);
+    msg($('#j-msg'), to === 'cloud'
+      ? (d.cloudReady === false ? 'Moved to Kaggle. Kaggle is not set up yet, so it waits.' : 'Moved to Kaggle. Apps Script starts it within 15 minutes.')
+      : (d.kaggleStillRunning ? 'Moved to the laptop. The Kaggle run ends on its own and is ignored.' : 'Moved to the laptop. Keep it awake and approve the script when it asks.'), 'ok');
+  } catch (e) { msg(m, e.message, 'err'); b.disabled = false; }
+}
+
+// ---------- what needs you (count on the Queue button and on the app icon) ----------
+function needsYou(r, now = Date.now()) {
+  const s = st(r);
+  if (s === 'review' && r.Approve !== true) return 'the script waits for your approval';
+  if (s === 'failed' && now - Date.parse(r.Updated) < 24 * 3600e3) return 'it failed, retry or move it';
+  if (s === 'cloud' && jobPower(r, now).overdue) return 'Kaggle has not started it';
+  return '';
+}
+function renderNeeds() {
+  const n = rows.filter((r) => needsYou(r)).length;
+  const q = document.querySelector('nav button[data-go=queue]');
+  if (q) {
+    let b = q.querySelector('.badge');
+    if (!b) { b = document.createElement('span'); b.className = 'badge'; q.appendChild(b); }
+    b.textContent = n ? String(n) : '';
+    b.hidden = !n;
+  }
+  // the number on the installed app's icon (Android Chrome, iPhone 16.4+, desktop); skipped where not supported
+  try { if (navigator.setAppBadge) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {}); } catch (e) {}
+  return n;
+}
+
+function jobExtras(r) {
+  const x = parseStats(r);
+  if (x) $('#files').insertAdjacentHTML('beforebegin', statsHtml(x));
+  const why = needsYou(r);
+  if (why) $('#j-msg').insertAdjacentHTML('beforebegin', `<p class="msg err">Needs you: ${esc(why)}.</p>`);
+  const box = $('#job .actions');
+  moveTargets(r).forEach((to) => {
+    box.insertAdjacentHTML('beforeend', `<button class="ghost" data-move="${to}">${to === 'cloud' ? 'Move to Kaggle' : 'Move to laptop'}</button>`);
+  });
+  document.querySelectorAll('#job [data-move]').forEach((b) => (b.onclick = () => moveJob(r, b.dataset.move, b)));
+}
+
+// ---------- phone alerts (Setup) ----------
+$('#alert-test').onclick = async () => {
+  const m = $('#alert-msg');
+  msg(m, 'Sending…');
+  try { await api('alert_test'); msg(m, 'Sent. Check the ntfy app on your phone.', 'ok'); } catch (e) { msg(m, e.message, 'err'); }
+};
 
 // ---------- start ----------
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
