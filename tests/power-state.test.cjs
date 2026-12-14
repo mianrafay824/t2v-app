@@ -3,7 +3,7 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const nodes = new Map();
 const element = (key) => {
- if (!nodes.has(key)) nodes.set(key, {id:key, innerHTML:'', textContent:'', value:'', className:'',dataset:{},classList:{toggle(){}}});
+ if (!nodes.has(key)) nodes.set(key, {id:key, innerHTML:'', textContent:'', value:'', className:'',dataset:{},classList:{toggle(){}},insertAdjacentHTML(p,h){this.innerHTML+=h;}});
  return nodes.get(key);
 };
 const c = vm.createContext({

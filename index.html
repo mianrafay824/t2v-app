@@ -23,6 +23,10 @@
     <label>Secret<input id="secret" type="password" autocomplete="off"></label>
     <button id="save">Connect</button>
     <p id="setup-msg" class="msg"></p>
+    <div class="card" style="margin-top:16px"><b>Phone alerts</b>
+      <p class="muted">Get a notification when a video is ready, a job fails, or a script waits for you. Free: install the ntfy app, subscribe to a long topic name only you know, and set the same name as NTFY_TOPIC in Apps Script (Project Settings, Script Properties) and in the laptop's .env.</p>
+      <button class="ghost" id="alert-test">Send test alert</button>
+      <p id="alert-msg" class="msg"></p></div>
   </section>
 
   <section id="v-new" class="view" hidden>
@@ -45,7 +49,7 @@
 
   <section id="v-queue" class="view" hidden>
     <div class="row between"><h2>Queue</h2>
-      <select id="filter"><option value="active">Active</option><option value="done">Done</option><option value="failed">Failed</option><option value="all">All</option></select></div>
+      <select id="filter"><option value="active">Active</option><option value="needs">Needs you</option><option value="done">Done</option><option value="failed">Failed</option><option value="all">All</option></select></div>
     <p class="msg" id="power-summary" role="status"></p>
     <p class="msg" id="worker-line" role="status"></p>
     <ul id="jobs"></ul>
