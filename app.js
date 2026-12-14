@@ -5,6 +5,7 @@ let rows = [];
 let caps = {}; // what the deployed Sheet backend supports (sent with list); empty on older deployments
 let worker = null; // the laptop worker's last heartbeat {at, state, row, job}, every 30 s while working, 2 min idle
 let paused = false; // the app's Pause switch for the laptop queue (backend capability "pause")
+let sheetProblem = ''; // the Sheet's header row doesn't fit its data (newer backends report it with list)
 const WORKER_LATE_MS = 6 * 60000;
 let routeTouched = false;
 let timer = null;
@@ -133,6 +134,7 @@ function jobPower(r, now = Date.now()) {
 }
 function queuePower(jobs, fresh, now = Date.now()) {
   if (!fresh) return ['Checking laptop requirements. Don’t shut down based on an old queue.', ''];
+  if (sheetProblem) return [sheetProblem + ' The list below may show the wrong values.', 'err'];
   const info = jobs.map((r) => jobPower(r, now));
   const local = info.filter((p) => p.kind === 'local').length;
   if (local) return ['Keep the laptop awake: ' + local + (local === 1 ? ' job needs it.' : ' jobs need it.'), 'err'];
@@ -186,7 +188,13 @@ function label(r) {
   return [s, 'run'];
 }
 function bucket(r) { const s = st(r); return s === 'done' ? 'done' : s === 'failed' || s === 'rejected' ? 'failed' : s === 'planned' ? 'done' : 'active'; }
-const when = (v) => (v ? new Date(v).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
+const when = (v) => { const d = v ? new Date(v) : null; return d && !isNaN(d) ? d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : ''; };
+// Minutes only when it is a length; a stray word (shifted columns, a typo) shows as "? min", never "done min"
+const minText = (v) => { const n = Number(v); return v !== '' && v !== null && Number.isFinite(n) && n > 0 && n <= 600 ? `${n} min` : '? min'; };
+const looksLikeDate = (v) => v instanceof Date || /^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(String(v || ''));
+// the job's name: Title, else Topic, skipping a timestamp that landed in either
+const jobName = (r) => [r.Title, r.Topic].map((v) => String(v || '').trim()).find((v) => v && !looksLikeDate(v)) || `Row ${r.row}`;
+const meta = (...parts) => parts.filter((x) => x !== '' && x !== null && x !== undefined).map(esc).join(' · ');
 
 async function load() {
   const seq = ++loadSequence;
@@ -200,6 +208,7 @@ async function load() {
     powerTimeout = setTimeout(renderPower, POWER_FRESH_MS + 50);
     caps = d.capabilities || {};
     worker = d.worker || null;
+    sheetProblem = String(d.sheetProblem || '');
     paused = Boolean(d.paused);
     showRoute();
     render();
@@ -221,8 +230,8 @@ function render() {
   const list = rows.filter((r) => (f === 'needs' ? needsYou(r) : f === 'all' || bucket(r) === f));
   $('#jobs').innerHTML = list.length ? list.map((r) => {
     const [t, c] = label(r);
-    return `<li data-row="${r.row}"><div class="t">${esc(r.Title || r.Topic)}</div>
-      <div class="m"><span class="pill ${c}">${esc(t)}</span>${esc(r.Channel || '')} · ${esc(r.Minutes || '?')} min · ${esc(when(r.Updated))}${tookText(r)}</div></li>`;
+    return `<li data-row="${r.row}"><div class="t">${esc(jobName(r))}</div>
+      <div class="m"><span class="pill ${c}">${esc(t)}</span>${meta(r.Channel || '', minText(r.Minutes), when(r.Updated))}${tookText(r)}</div></li>`;
   }).join('') : '<li class="muted">Nothing here.</li>';
   document.querySelectorAll('#jobs li[data-row]').forEach((li) => (li.onclick = () => openJob(Number(li.dataset.row))));
 }
@@ -249,7 +258,7 @@ function liveCard(job, clickable) {
   const since = started && !isNaN(started) ? ' · started ' + started.toLocaleTimeString([], { timeStyle: 'short' }) : '';
   return `<div class="card${clickable ? ' live' : ''}"${clickable ? ` data-row="${Number(worker.row)}"` : ''}>
     <div class="muted">Laptop is working on row ${Number(worker.row)}${esc(since)}</div>
-    <div class="t"><b>${esc((r && (r.Title || r.Topic)) || job.topic || 'Job')}</b></div>
+    <div class="t"><b>${esc(r ? jobName(r) : job.topic || 'Job')}</b></div>
     <div class="stage">${esc(STAGES[job.stage] || job.stage || job.kind || 'working')}</div>
     ${pct !== null ? `<div class="bar"><i style="width:${pct}%"></i></div>
       <div class="row between muted"><span>${pct.toFixed(0)}%</span><span>${esc(fmtEta(job.eta_seconds))}</span></div>` : ''}
@@ -271,7 +280,7 @@ function renderNow() {
   const needs = rows.filter((r) => st(r) === 'review' && r.Approve !== true);
   $('#now-needs').innerHTML = needs.length ? `<div class="card need" data-row="${needs[needs.length - 1].row}">
     <div class="big">${needs.length}</div><div><b>${needs.length === 1 ? 'script needs' : 'scripts need'} your review</b></div>
-    <div class="muted">Oldest: ${esc(needs[needs.length - 1].Title || needs[needs.length - 1].Topic)}</div></div>` : '';
+    <div class="muted">Oldest: ${esc(jobName(needs[needs.length - 1]))}</div></div>` : '';
   const today = rows.filter((r) => isToday(r.Updated));
   const n = (f) => today.filter(f).length;
   const waiting = rows.filter((r) => bucket(r) === 'active').length;
@@ -312,8 +321,8 @@ function openJob(n) {
   if (s === 'failed' || s === 'rejected') acts.push('<button data-a="retry">Retry</button>');
   if (s === 'done' && r.Cloud) acts.push('<button data-a="files">Get video + upload kit</button>');
   $('#job').innerHTML = `
-    <div class="card"><div class="t"><b>${esc(r.Title || r.Topic)}</b></div>
-      <div class="m"><span class="pill ${c}">${esc(t)}</span>${esc(r.Channel || 'default')} · ${esc(r.Minutes || '?')} min · row ${r.row}</div>
+    <div class="card"><div class="t"><b>${esc(jobName(r))}</b></div>
+      <div class="m"><span class="pill ${c}">${esc(t)}</span>${meta(r.Channel || 'default', minText(r.Minutes), 'row ' + r.row)}</div>
       ${r.Cost ? `<div class="muted">Cost ${esc(r.Cost)}</div>` : ''}
       <p class="msg" id="j-power" role="status"></p>
       <div class="actions">${acts.join('')}</div><p class="msg" id="j-msg"></p></div>
@@ -324,7 +333,7 @@ function openJob(n) {
     ${r.Doc && r.Doc !== r.Review ? `<div class="card"><a href="${esc(r.Doc)}" target="_blank" rel="noopener">Open script (Google Doc)</a></div>` : ''}
     ${r.Cloud ? `<div class="card"><a href="${esc(r.Cloud)}" target="_blank" rel="noopener">Open Kaggle run</a></div>` : ''}
     ${s === 'review' ? '<div class="card muted">Read the script before approving. Facts first.</div>' : ''}
-    ${s === 'done' && !r.Cloud && !r.Files ? '<div class="card muted">Rendered on the laptop: the files are in the folder shown in Notes (phone downloads need DRIVE_REMOTE on the laptop).</div>' : ''}
+    ${s === 'done' && !r.Cloud && !r.Files ? '<div class="card muted">Rendered on the laptop: the video is in the folder shown in Notes. Videos stay on the laptop, never in Drive.</div>' : ''}
     <div id="files"></div>`;
   renderPower();
   renderJobLive();
