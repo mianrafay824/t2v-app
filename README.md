@@ -32,5 +32,5 @@ Needs the `submit` and `files` actions in `sheet/apps_script.gs` of the topic2vi
 - Needs you: a red count on the Queue button (and on the installed app's icon where the phone supports it) for scripts waiting
   for approval, jobs that failed in the last 24 h, and Kaggle jobs not started after 30 minutes. Filter "Needs you" lists them.
 - Phone alerts (Setup): the app cannot push alerts by itself while closed, so alerts go through the free ntfy app.
-  Install ntfy, subscribe to a long topic name only you know, set it as Script Property `NTFY_TOPIC` (Apps Script) and as
-  `NTFY_TOPIC` in the laptop's .env, then tap Send test alert.
+  Install ntfy, subscribe to a long topic name only you know, set it as Script Property `NTFY_TOPIC` (Apps Script),
+  then tap Send test alert. The laptop's alerts go through the same Script Property, so leave `NTFY_TOPIC` empty in its .env.
