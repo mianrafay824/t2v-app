@@ -3,7 +3,8 @@ const $ = (s) => document.querySelector(s);
 const cfg = { url: localStorage.t2vUrl || '', secret: localStorage.t2vSecret || '' };
 let rows = [];
 let caps = {}; // what the deployed Sheet backend supports (sent with list); empty on older deployments
-let worker = null; // the laptop worker's last heartbeat {at, state, row}, sent by sheet_worker.py every 2 minutes
+let worker = null; // the laptop worker's last heartbeat {at, state, row, job}, every 30 s while working, 2 min idle
+let paused = false; // the app's Pause switch for the laptop queue (backend capability "pause")
 const WORKER_LATE_MS = 6 * 60000;
 let routeTouched = false;
 let timer = null;
@@ -32,9 +33,10 @@ function show(name) {
   document.querySelectorAll('.view').forEach((v) => (v.hidden = v.id !== 'v-' + name));
   document.querySelectorAll('nav button').forEach((b) => b.classList.toggle('on', b.dataset.go === name));
   clearInterval(timer);
-  if (name === 'queue' || name === 'job') {
-    if (name === 'queue') { openRow = null; load(); }
-    timer = setInterval(() => document.visibilityState === 'visible' && load(), 30000);
+  if (name === 'queue' || name === 'job' || name === 'now') {
+    if (name !== 'job') { openRow = null; load(); }
+    // Now and an open job refresh faster: the laptop sends live progress every 30 s
+    timer = setInterval(() => document.visibilityState === 'visible' && load(), name === 'queue' ? 30000 : 15000);
   } else { openRow = null; }
   renderPower();
 }
@@ -61,7 +63,7 @@ $('#save').onclick = async () => {
     localStorage.t2vUrl = cfg.url;
     localStorage.t2vSecret = cfg.secret;
     msg($('#setup-msg'), 'Connected.', 'ok');
-    setTimeout(() => show('queue'), 600);
+    setTimeout(() => show('now'), 600);
   } catch (e) { msg($('#setup-msg'), e.message, 'err'); }
 };
 
@@ -198,8 +200,11 @@ async function load() {
     powerTimeout = setTimeout(renderPower, POWER_FRESH_MS + 50);
     caps = d.capabilities || {};
     worker = d.worker || null;
+    paused = Boolean(d.paused);
     showRoute();
     render();
+    renderNow();
+    renderJobLive();
     $('#sync').textContent = 'updated ' + new Date().toLocaleTimeString([], { timeStyle: 'short' });
   } catch (e) {
     if (seq !== loadSequence) return;
@@ -222,6 +227,78 @@ function render() {
   document.querySelectorAll('#jobs li[data-row]').forEach((li) => (li.onclick = () => openJob(Number(li.dataset.row))));
 }
 
+// ---------- now ----------
+const isToday = (v) => { const d = new Date(v); return !isNaN(d) && d.toDateString() === new Date().toDateString(); };
+function fmtEta(sec) {
+  if (!Number.isFinite(sec) || sec <= 0) return '';
+  const m = Math.max(1, Math.round(sec / 60));
+  return m < 60 ? `about ${m} min left` : `about ${Math.floor(m / 60)} h ${m % 60} min left`;
+}
+// The laptop's current job, from its heartbeat; null when the worker is off or idle.
+function liveJob() {
+  const w = workerState();
+  return w && w.on && worker && worker.job && worker.row ? worker.job : null;
+}
+// the renderer's stage names (topic2video t2v/assemble2.py) in plain words
+const STAGES = { narration: 'Recording the voice', pick: 'Picking visuals', shots: 'Building the shots', final: 'Final edit and encode',
+  thumbnails: 'Thumbnails and upload kit', done: 'Finishing' };
+function liveCard(job, clickable) {
+  const r = rows.find((x) => x.row === worker.row);
+  const pct = Number.isFinite(job.percent) ? Math.min(100, Math.max(0, job.percent)) : null;
+  const started = job.started ? new Date(job.started.replace(/([+-]\d\d)(\d\d)$/, '$1:$2')) : null;
+  const since = started && !isNaN(started) ? ' · started ' + started.toLocaleTimeString([], { timeStyle: 'short' }) : '';
+  return `<div class="card${clickable ? ' live' : ''}"${clickable ? ` data-row="${Number(worker.row)}"` : ''}>
+    <div class="muted">Laptop is working on row ${Number(worker.row)}${esc(since)}</div>
+    <div class="t"><b>${esc((r && (r.Title || r.Topic)) || job.topic || 'Job')}</b></div>
+    <div class="stage">${esc(STAGES[job.stage] || job.stage || job.kind || 'working')}</div>
+    ${pct !== null ? `<div class="bar"><i style="width:${pct}%"></i></div>
+      <div class="row between muted"><span>${pct.toFixed(0)}%</span><span>${esc(fmtEta(job.eta_seconds))}</span></div>` : ''}
+    ${job.last ? `<div class="muted">${esc(job.last)}</div>` : ''}</div>`;
+}
+function renderNow() {
+  const box = $('#now-job');
+  if (!box) return;
+  const fresh = Date.now() < powerFreshUntil;
+  const w = fresh ? workerState() : null;
+  msg($('#now-worker'), !fresh ? 'Checking the laptop…'
+    : w ? w.text + (paused ? ' Queue is paused: the current job finishes, no new one starts.' : '')
+    : 'Update the Sheet script to see the laptop here.', w ? (w.on && !paused ? 'ok' : 'err') : '');
+  const pb = $('#pause');
+  if (pb) { pb.hidden = !caps.pause; pb.textContent = paused ? 'Resume queue' : 'Pause queue'; }
+  const job = fresh ? liveJob() : null;
+  box.innerHTML = job ? liveCard(job, true)
+    : w && w.on ? `<div class="card muted">${paused ? 'Paused. Press Resume queue to carry on.' : 'Nothing running right now. The laptop picks up the next job within a minute.'}</div>` : '';
+  const needs = rows.filter((r) => st(r) === 'review' && r.Approve !== true);
+  $('#now-needs').innerHTML = needs.length ? `<div class="card need" data-row="${needs[needs.length - 1].row}">
+    <div class="big">${needs.length}</div><div><b>${needs.length === 1 ? 'script needs' : 'scripts need'} your review</b></div>
+    <div class="muted">Oldest: ${esc(needs[needs.length - 1].Title || needs[needs.length - 1].Topic)}</div></div>` : '';
+  const today = rows.filter((r) => isToday(r.Updated));
+  const n = (f) => today.filter(f).length;
+  const waiting = rows.filter((r) => bucket(r) === 'active').length;
+  $('#now-today').innerHTML = `<div class="stats">
+    <div><div class="big">${n((r) => st(r) === 'done')}</div><div class="muted">done today</div></div>
+    <div><div class="big">${n((r) => st(r) === 'failed')}</div><div class="muted">failed today</div></div>
+    <div><div class="big">${waiting}</div><div class="muted">in the queue</div></div></div>`;
+  document.querySelectorAll('#v-now [data-row]').forEach((el) => (el.onclick = () => openJob(Number(el.dataset.row))));
+}
+function renderJobLive() {
+  const box = $('#j-live');
+  if (!box) return;
+  const job = Date.now() < powerFreshUntil ? liveJob() : null;
+  box.innerHTML = job && worker.row === openRow ? liveCard(job, false) : '';
+}
+$('#pause').onclick = async () => {
+  const b = $('#pause');
+  b.disabled = true;
+  try {
+    const r = await api('pause', { paused: !paused });
+    paused = Boolean(r.paused);
+    msg($('#now-msg'), paused ? 'Paused. The laptop finishes the current job and starts nothing new.' : 'Resumed. The laptop carries on with the queue.', 'ok');
+    renderNow();
+  } catch (e) { msg($('#now-msg'), e.message, 'err'); }
+  b.disabled = false;
+};
+
 // ---------- one job ----------
 function openJob(n) {
   const r = rows.find((x) => x.row === n);
@@ -231,7 +308,7 @@ function openJob(n) {
   const s = st(r);
   const [t, c] = label(r);
   const acts = [];
-  if (s === 'review' && r.Approve !== true) acts.push('<button data-a="approve">Approve render</button>');
+  if (s === 'review' && r.Approve !== true) acts.push('<button data-a="approve">Approve render</button>', '<button class="ghost" data-a="reject">Reject</button>');
   if (s === 'failed' || s === 'rejected') acts.push('<button data-a="retry">Retry</button>');
   if (s === 'done' && r.Cloud) acts.push('<button data-a="files">Get video + upload kit</button>');
   $('#job').innerHTML = `
@@ -240,6 +317,7 @@ function openJob(n) {
       ${r.Cost ? `<div class="muted">Cost ${esc(r.Cost)}</div>` : ''}
       <p class="msg" id="j-power" role="status"></p>
       <div class="actions">${acts.join('')}</div><p class="msg" id="j-msg"></p></div>
+    <div id="j-live"></div>
     ${r.Notes ? `<div class="card"><div class="muted">Notes</div><pre>${linkify(r.Notes)}</pre></div>` : ''}
     ${r.Files ? `<div class="card"><a href="${esc(r.Files)}" target="_blank" rel="noopener">Open video + upload kit (private Drive folder)</a></div>` : ''}
     ${r.Review ? `<div class="card"><a href="${esc(r.Review)}" target="_blank" rel="noopener">Read the script for review</a></div>` : ''}
@@ -249,6 +327,7 @@ function openJob(n) {
     ${s === 'done' && !r.Cloud && !r.Files ? '<div class="card muted">Rendered on the laptop: the files are in the folder shown in Notes (phone downloads need DRIVE_REMOTE on the laptop).</div>' : ''}
     <div id="files"></div>`;
   renderPower();
+  renderJobLive();
   document.querySelectorAll('#job [data-a]').forEach((b) => (b.onclick = () => act(r, b.dataset.a, b)));
   jobExtras(r);
 }
@@ -259,6 +338,7 @@ async function act(r, a, b) {
   msg(m, 'Working…');
   try {
     if (a === 'approve') { await update(r.row, { Approve: true }); msg(m, 'Approved. The laptop renders it next.', 'ok'); }
+    if (a === 'reject') { await update(r.row, { Status: 'rejected' }); msg(m, 'Rejected. It will not render. Retry brings it back.', 'ok'); }
     // a pasted laptop script (Doc = Review) goes back to the laptop, a Kaggle job (Doc only) to Kaggle, a topic to the writer
     if (a === 'retry') { await update(r.row, { Status: r.Doc && r.Doc === r.Review ? 'local-script' : r.Doc ? 'cloud' : '', Notes: '' }); msg(m, 'Queued again.', 'ok'); }
     if (a === 'files') { showFiles(await api('files', { row: r.row })); msg(m, ''); }
@@ -398,4 +478,4 @@ $('#alert-test').onclick = async () => {
 
 // ---------- start ----------
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
-show(cfg.url ? 'queue' : 'setup');
+show(cfg.url ? 'now' : 'setup');
