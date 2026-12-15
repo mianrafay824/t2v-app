@@ -6,6 +6,9 @@ let caps = {}; // what the deployed Sheet backend supports (sent with list); emp
 let worker = null; // the laptop worker's last heartbeat {at, state, row, job}, every 30 s while working, 2 min idle
 let paused = false; // the app's Pause switch for the laptop queue (backend capability "pause")
 let sheetProblem = ''; // the Sheet's header row doesn't fit its data (newer backends report it with list)
+let devices = []; // every device that runs the worker: [{device, at, state, row, job}] (capability "devices")
+let channelList = []; // channels the devices know: [{name, display, niche, minutes, accent, devices}] (capability "channels")
+let chanFilter = ''; // Queue: show one channel only ('' = all)
 const WORKER_LATE_MS = 6 * 60000;
 let routeTouched = false;
 let timer = null;
@@ -92,6 +95,8 @@ $('#n-script').oninput = () => {
   countWords();
 };
 $('#n-route').onchange = () => { routeTouched = true; countWords(); };
+$('#n-channel').onchange = channelPicked;
+$('#n-min').oninput = () => { $('#n-min').dataset.touched = '1'; };
 countWords();
 $('#submit').onclick = async () => {
   const b = $('#submit');
@@ -146,8 +151,24 @@ function queuePower(jobs, fresh, now = Date.now()) {
   return ['Laptop can be off for these queued jobs. Check for any renders started outside T2V Studio.', 'ok'];
 }
 // Is the laptop worker (run.bat) actually running? Only newer backends report it (capabilities.workerHeartbeat).
+const deviceOn = (b, now = Date.now()) => {
+  const at = b && Date.parse(b.at);
+  return Boolean(at) && now - at <= WORKER_LATE_MS && !/^stopped/.test(b.state || '');
+};
+const ago = (at, now = Date.now()) => { const m = Math.max(0, Math.round((now - Date.parse(at)) / 60000)); return m ? m + ' min ago' : 'just now'; };
+// the devices to show: the device list from newer Sheet scripts, else the one heartbeat older ones keep
+function deviceList() {
+  if (caps.devices && devices.length) return devices.filter((b) => b && b.device);
+  return worker ? [Object.assign({ device: worker.device || 'Laptop' }, worker)] : [];
+}
 function workerState(now = Date.now()) {
   if (!caps.workerHeartbeat) return null;
+  if (caps.devices && devices.length > 1) {
+    const on = devices.filter((b) => deviceOn(b, now));
+    if (!on.length) return { on: false, text: `No device is on (last seen ${ago(devices[0].at, now)}). Start run.bat on one; laptop jobs wait until then.` };
+    const names = on.map((b) => String(b.device)).join(', ');
+    return { on: true, text: `${on.length} of ${devices.length} devices on: ${names}.` };
+  }
   const at = worker && Date.parse(worker.at);
   if (!at) return { on: false, text: 'Laptop worker has not checked in yet. Start run.bat on the laptop.' };
   const mins = Math.max(0, Math.round((now - at) / 60000));
@@ -213,6 +234,9 @@ async function load() {
     powerTimeout = setTimeout(renderPower, POWER_FRESH_MS + 50);
     caps = d.capabilities || {};
     worker = d.worker || null;
+    devices = Array.isArray(d.workers) ? d.workers : [];
+    channelList = Array.isArray(d.channels) ? d.channels.filter((c) => c && c.name) : [];
+    fillChannels();
     sheetProblem = String(d.sheetProblem || '');
     paused = Boolean(d.paused);
     showRoute();
@@ -232,11 +256,13 @@ $('#filter').onchange = render;
 function render() {
   const f = $('#filter').value;
   renderNeeds();
-  const list = rows.filter((r) => (f === 'needs' ? needsYou(r) : f === 'all' || bucket(r) === f));
+  renderChips();
+  const list = rows.filter((r) => (f === 'needs' ? needsYou(r) : f === 'all' || bucket(r) === f))
+    .filter((r) => !chanFilter || chanOf(r) === chanFilter);
   $('#jobs').innerHTML = list.length ? list.map((r) => {
     const [t, c] = label(r);
     return `<li data-row="${r.row}"><div class="t">${esc(jobName(r))}</div>
-      <div class="m"><span class="pill ${c}">${esc(t)}</span>${meta(r.Channel || '', minText(r.Minutes), when(r.Updated))}${tookText(r)}</div></li>`;
+      <div class="m"><span class="pill ${c}">${esc(t)}</span>${meta(chanName(r.Channel), minText(r.Minutes), when(r.Updated))}${tookText(r)}${qaBadge(r)}</div></li>`;
   }).join('') : '<li class="muted">Nothing here.</li>';
   document.querySelectorAll('#jobs li[data-row]').forEach((li) => (li.onclick = () => openJob(Number(li.dataset.row))));
 }
@@ -253,16 +279,21 @@ function liveJob() {
   const w = workerState();
   return w && w.on && worker && worker.job && worker.row ? worker.job : null;
 }
+// every device that is on and working on a job, newest heartbeat first
+function liveDevices(now = Date.now()) {
+  return deviceList().filter((b) => deviceOn(b, now) && b.job && b.row);
+}
 // the renderer's stage names (topic2video t2v/assemble2.py) in plain words
 const STAGES = { narration: 'Recording the voice', pick: 'Picking visuals', shots: 'Building the shots', final: 'Final edit and encode',
   thumbnails: 'Thumbnails and upload kit', done: 'Finishing' };
-function liveCard(job, clickable) {
-  const r = rows.find((x) => x.row === worker.row);
+function liveCard(job, clickable, b = worker) {
+  const r = rows.find((x) => x.row === b.row);
   const pct = Number.isFinite(job.percent) ? Math.min(100, Math.max(0, job.percent)) : null;
   const started = job.started ? new Date(job.started.replace(/([+-]\d\d)(\d\d)$/, '$1:$2')) : null;
   const since = started && !isNaN(started) ? ' · started ' + started.toLocaleTimeString([], { timeStyle: 'short' }) : '';
-  return `<div class="card${clickable ? ' live' : ''}"${clickable ? ` data-row="${Number(worker.row)}"` : ''}>
-    <div class="muted">Laptop is working on row ${Number(worker.row)}${esc(since)}</div>
+  const who = b.device && deviceList().length > 1 ? esc(b.device) : 'Laptop';
+  return `<div class="card${clickable ? ' live' : ''}"${clickable ? ` data-row="${Number(b.row)}"` : ''}>
+    <div class="muted">${who} is working on row ${Number(b.row)}${esc(since)}</div>
     <div class="t"><b>${esc(r ? jobName(r) : job.topic || 'Job')}</b></div>
     <div class="stage">${esc(STAGES[job.stage] || job.stage || job.kind || 'working')}</div>
     ${pct !== null ? `<div class="bar"><i style="width:${pct}%"></i></div>
@@ -279,9 +310,11 @@ function renderNow() {
     : 'Update the Sheet script to see the laptop here.', w ? (w.on && !paused ? 'ok' : 'err') : '');
   const pb = $('#pause');
   if (pb) { pb.hidden = !caps.pause; pb.textContent = paused ? 'Resume queue' : 'Pause queue'; }
-  const job = fresh ? liveJob() : null;
-  box.innerHTML = job ? liveCard(job, true)
-    : w && w.on ? `<div class="card muted">${paused ? 'Paused. Press Resume queue to carry on.' : 'Nothing running right now. The laptop picks up the next job within a minute.'}</div>` : '';
+  const live = fresh ? liveDevices() : [];
+  box.innerHTML = live.length ? live.map((b) => liveCard(b.job, true, b)).join('')
+    : w && w.on ? `<div class="card muted">${paused ? 'Paused. Press Resume queue to carry on.' : 'Nothing running right now. The next job starts within a minute.'}</div>` : '';
+  const dbox = $('#now-devices');
+  if (dbox) dbox.innerHTML = fresh ? devicesHtml() : '';
   const needs = rows.filter((r) => st(r) === 'review' && r.Approve !== true);
   $('#now-needs').innerHTML = needs.length ? `<div class="card need" data-row="${needs[needs.length - 1].row}">
     <div class="big">${needs.length}</div><div><b>${needs.length === 1 ? 'script needs' : 'scripts need'} your review</b></div>
@@ -298,8 +331,20 @@ function renderNow() {
 function renderJobLive() {
   const box = $('#j-live');
   if (!box) return;
-  const job = Date.now() < powerFreshUntil ? liveJob() : null;
-  box.innerHTML = job && worker.row === openRow ? liveCard(job, false) : '';
+  const b = Date.now() < powerFreshUntil ? liveDevices().find((x) => x.row === openRow) : null;
+  box.innerHTML = b ? liveCard(b.job, false, b) : '';
+}
+// Devices card on Now: one line per device, only when more than one device has checked in
+function devicesHtml(now = Date.now()) {
+  const list = deviceList();
+  if (list.length < 2) return '';
+  const line = (b) => {
+    const on = deviceOn(b, now);
+    const doing = !on ? 'off, last seen ' + ago(b.at, now)
+      : b.row ? 'row ' + Number(b.row) + (b.job && STAGES[b.job.stage] ? ': ' + STAGES[b.job.stage] : '') : 'idle';
+    return `<div class="dev"><span class="dot ${on ? 'on' : ''}"></span><b>${esc(b.device)}</b><span class="muted">${esc(doing)}</span></div>`;
+  };
+  return `<div class="card"><div class="muted">Devices</div>${list.map(line).join('')}</div>`;
 }
 $('#pause').onclick = async () => {
   const b = $('#pause');
@@ -329,7 +374,7 @@ function openJob(n) {
   if (s === 'done' && !r.Cloud) acts.push('<button class="ghost" data-a="uploaded">Uploaded</button>');
   $('#job').innerHTML = `
     <div class="card"><div class="t"><b>${esc(jobName(r))}</b></div>
-      <div class="m"><span class="pill ${c}">${esc(t)}</span>${meta(r.Channel || 'default', minText(r.Minutes), 'row ' + r.row)}</div>
+      <div class="m"><span class="pill ${c}">${esc(t)}</span>${meta(r.Channel ? chanName(r.Channel) : 'default', minText(r.Minutes), 'row ' + r.row, r.Device ? 'on ' + r.Device : '')}</div>
       ${r.Cost ? `<div class="muted">Cost ${esc(r.Cost)}</div>` : ''}
       <p class="msg" id="j-power" role="status"></p>
       <div class="actions">${acts.join('')}</div><p class="msg" id="j-msg"></p></div>
@@ -412,6 +457,59 @@ function statsHtml(x) {
     ${steps ? `<div class="muted" style="margin-top:8px">Steps: ${steps}</div>` : ''}</div>`;
 }
 
+// ---------- quality check (Stats "qa", written by the laptop's QA step before a job is Done) ----------
+// qa: {ok: 'pass'|'warn'|'fail', fail: [short lines], warn: [short lines]}
+function qaOf(x) {
+  const q = x && x.qa;
+  return q && typeof q === 'object' && ['pass', 'warn', 'fail'].includes(q.ok) ? q : null;
+}
+function qaBadge(r) {
+  const s = st(r);
+  const q = (s === 'done' || s === 'uploaded') && qaOf(parseStats(r));
+  return !q ? '' : q.ok === 'pass' ? ' · <span class="qa ok">QA passed</span>' : q.ok === 'warn' ? ' · <span class="qa warn">QA: check</span>' : ' · <span class="qa bad">QA failed</span>';
+}
+function qaHtml(q) {
+  const list = (a) => (Array.isArray(a) ? a : []).slice(0, 6).map((t) => `<li>${esc(t)}</li>`).join('');
+  const head = q.ok === 'pass' ? 'Quality check passed: picture, sound, captions and resolution look right.'
+    : q.ok === 'warn' ? 'Quality check: worth a look before you upload.' : 'Quality check failed: fix before you upload.';
+  return `<div class="card qa-card ${q.ok}"><div class="muted">Quality check</div><div><b>${esc(head)}</b></div>
+    ${list(q.fail) ? `<ul class="qa-list bad">${list(q.fail)}</ul>` : ''}${list(q.warn) ? `<ul class="qa-list warn">${list(q.warn)}</ul>` : ''}</div>`;
+}
+
+// ---------- channels (separate name, look and folders per channel; the devices report them) ----------
+const chanOf = (r) => String(r.Channel || '').trim().toLowerCase();
+function chanInfo(name) { return channelList.find((c) => c.name === String(name || '').trim().toLowerCase()) || null; }
+const chanName = (v) => { const c = chanInfo(v); return c && c.display ? c.display : String(v || ''); };
+// the New tab's channel suggestions: channels the devices know, else the ones already in the queue
+function fillChannels() {
+  const dl = $('#channels');
+  if (!dl) return;
+  const names = channelList.length ? channelList.map((c) => c.name) : [...new Set(rows.map(chanOf).filter(Boolean))];
+  if (names.length) dl.innerHTML = names.map((n) => `<option value="${esc(n)}">${esc(chanName(n) !== n ? chanName(n) : '')}</option>`).join('');
+}
+// Queue chips: All plus one per channel that has jobs or that a device knows
+function renderChips() {
+  const box = $('#chips');
+  if (!box) return;
+  const names = [...new Set([...channelList.map((c) => c.name), ...rows.map(chanOf).filter(Boolean)])].sort();
+  if (names.length < 2) { box.innerHTML = ''; chanFilter = ''; return; }
+  if (chanFilter && !names.includes(chanFilter)) chanFilter = '';
+  const chip = (n, text) => {
+    const c = chanInfo(n);
+    const dot = c && /^#[0-9a-f]{3,8}$/i.test(c.accent || '') ? `<i style="background:${c.accent}"></i>` : '';
+    const count = n ? rows.filter((r) => chanOf(r) === n && bucket(r) === 'active').length : 0;
+    return `<button class="chip${chanFilter === n ? ' on' : ''}" data-chan="${esc(n)}">${dot}${esc(text)}${count ? ` <span class="muted">${count}</span>` : ''}</button>`;
+  };
+  box.innerHTML = chip('', 'All') + names.map((n) => chip(n, chanName(n))).join('');
+  box.querySelectorAll && box.querySelectorAll('[data-chan]').forEach((b) => (b.onclick = () => { chanFilter = b.dataset.chan; render(); }));
+}
+// picking a channel fills its usual length when the minutes are still the default
+function channelPicked() {
+  const c = chanInfo($('#n-channel').value);
+  const m = $('#n-min');
+  if (c && Number(c.minutes) > 0 && (!m.dataset.touched)) m.value = String(c.minutes);
+}
+
 // ---------- move a job between Kaggle and the laptop ----------
 // Only pasted scripts can move (they have a Doc). A pasted laptop script has Review = Doc; a Kaggle job has Doc only.
 function moveTargets(r) {
@@ -479,6 +577,7 @@ function renderNeeds() {
 
 function jobExtras(r) {
   const x = parseStats(r);
+  if (x && qaOf(x)) $('#files').insertAdjacentHTML('beforebegin', qaHtml(qaOf(x)));
   if (x) $('#files').insertAdjacentHTML('beforebegin', statsHtml(x));
   const why = needsYou(r);
   if (why) $('#j-msg').insertAdjacentHTML('beforebegin', `<p class="msg err">Needs you: ${esc(why)}.</p>`);

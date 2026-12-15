@@ -17,6 +17,13 @@ Needs the `submit` and `files` actions in `sheet/apps_script.gs` of the topic2vi
   log line (refreshes every 15 s), how many scripts need your review, and today's done/failed counts.
   Pause queue / Resume queue: the current job finishes, no new one starts. Needs topic2video's updated
   `sheet/apps_script.gs` (heartbeat with `job`, `pause` action); with an older Sheet script these parts stay hidden.
+- Several devices (topic2video's multi-device Sheet script): Now shows a live card for every device that is working,
+  and a Devices card (on or off, what each one does). A job's screen says which device has it.
+- Channels: the devices report their channels (name, usual length, colour). New offers them as a list and fills the
+  channel's usual length; Queue has a chip per channel to show one channel's jobs. Older Sheet scripts: the list comes
+  from the channels already in the queue.
+- Quality check: a finished laptop video carries a QA result in its Stats (passed, worth a look, failed, with the
+  reasons). Done jobs show it in the list, the job screen lists the reasons.
 - New: paste a finished script and pick where it renders: Kaggle, or the laptop (you approve the imported script first;
   the Channel must match the script's CHANNEL: line). Or give a topic only, so the laptop writes the script.
   The laptop choice appears only when the deployed backend has the laptop route (topic2video PR 29).
