@@ -115,8 +115,12 @@ const st = (r) => String(r.Status || '').trim().toLowerCase();
 const POWER_TERMINAL = new Set(['done', 'failed', 'rejected', 'planned']);
 const POWER_CLOUD = new Set(['cloud', 'cloud-queued', 'cloud-rendering']);
 const POWER_LOCAL = new Set(['', 'queued', 'local-script', 'importing', 'planning', 'writing', 'review', 'approved', 'rendering']);
+// "uploaded" (the Uploaded button): the laptop deletes the video's big files, then writes a Notes line starting "Uploaded."
+const cleared = (r) => /^Uploaded\./.test(String(r.Notes || ''));
 function jobPower(r, now = Date.now()) {
   const s = st(r);
+  if (s === 'uploaded') return cleared(r) ? { kind: 'idle', text: 'Laptop not needed for this job now.' }
+    : { kind: 'local', text: 'Keep the laptop on: it deletes this video\'s files within about 2 minutes.' };
   if (POWER_TERMINAL.has(s)) return { kind: 'idle', text: 'Laptop not needed for this job now.' };
   if (POWER_CLOUD.has(s)) {
     const updated = Date.parse(r.Updated);
@@ -176,6 +180,7 @@ function label(r) {
   const s = st(r);
   if (!s) return ['queued', ''];
   if (s === 'done') return ['done', 'done'];
+  if (s === 'uploaded') return cleared(r) ? ['uploaded', 'done'] : ['uploaded, deleting files', 'run'];
   if (s === 'failed' || s === 'rejected') return [s, 'failed'];
   if (s === 'review') return [r.Approve === true ? 'approved, waiting' : 'needs review', 'review'];
   if (s === 'cloud') return jobPower(r).overdue ? ['cloud start overdue', 'failed'] : ['waiting for Apps Script', 'run'];
@@ -187,7 +192,7 @@ function label(r) {
   if (s === 'rendering') return ['rendering on the laptop', 'run'];
   return [s, 'run'];
 }
-function bucket(r) { const s = st(r); return s === 'done' ? 'done' : s === 'failed' || s === 'rejected' ? 'failed' : s === 'planned' ? 'done' : 'active'; }
+function bucket(r) { const s = st(r); return s === 'done' || s === 'uploaded' ? 'done' : s === 'failed' || s === 'rejected' ? 'failed' : s === 'planned' ? 'done' : 'active'; }
 const when = (v) => { const d = v ? new Date(v) : null; return d && !isNaN(d) ? d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : ''; };
 // Minutes only when it is a length; a stray word (shifted columns, a typo) shows as "? min", never "done min"
 const minText = (v) => { const n = Number(v); return v !== '' && v !== null && Number.isFinite(n) && n > 0 && n <= 600 ? `${n} min` : '? min'; };
@@ -320,6 +325,8 @@ function openJob(n) {
   if (s === 'review' && r.Approve !== true) acts.push('<button data-a="approve">Approve render</button>', '<button class="ghost" data-a="reject">Reject</button>');
   if (s === 'failed' || s === 'rejected') acts.push('<button data-a="retry">Retry</button>');
   if (s === 'done' && r.Cloud) acts.push('<button data-a="files">Get video + upload kit</button>');
+  // a laptop video you have put on YouTube: the laptop deletes its big files (script, notes and stats stay)
+  if (s === 'done' && !r.Cloud) acts.push('<button class="ghost" data-a="uploaded">Uploaded</button>');
   $('#job').innerHTML = `
     <div class="card"><div class="t"><b>${esc(jobName(r))}</b></div>
       <div class="m"><span class="pill ${c}">${esc(t)}</span>${meta(r.Channel || 'default', minText(r.Minutes), 'row ' + r.row)}</div>
@@ -333,7 +340,8 @@ function openJob(n) {
     ${r.Doc && r.Doc !== r.Review ? `<div class="card"><a href="${esc(r.Doc)}" target="_blank" rel="noopener">Open script (Google Doc)</a></div>` : ''}
     ${r.Cloud ? `<div class="card"><a href="${esc(r.Cloud)}" target="_blank" rel="noopener">Open Kaggle run</a></div>` : ''}
     ${s === 'review' ? '<div class="card muted">Read the script before approving. Facts first.</div>' : ''}
-    ${s === 'done' && !r.Cloud && !r.Files ? '<div class="card muted">Rendered on the laptop: the video is in the folder shown in Notes. Videos stay on the laptop, never in Drive.</div>' : ''}
+    ${s === 'done' && !r.Cloud && !r.Files ? '<div class="card muted">Rendered on the laptop: the video is in the folder shown in Notes. Videos stay on the laptop, never in Drive. After you upload it to YouTube, press Uploaded to free the laptop\'s disk.</div>' : ''}
+    ${s === 'uploaded' && !cleared(r) ? '<div class="card muted">Marked uploaded. The laptop deletes the video files within about 2 minutes while it is on; Notes then say how much space was freed.</div>' : ''}
     <div id="files"></div>`;
   renderPower();
   renderJobLive();
@@ -341,8 +349,10 @@ function openJob(n) {
   jobExtras(r);
 }
 
+function uploadedQuestion(r) { return `Delete the video files for ${jobName(r)}? Script, notes and stats are kept.`; }
 async function act(r, a, b) {
   const m = $('#j-msg');
+  if (a === 'uploaded' && !confirm(uploadedQuestion(r))) return;
   b.disabled = true;
   msg(m, 'Working…');
   try {
@@ -350,6 +360,7 @@ async function act(r, a, b) {
     if (a === 'reject') { await update(r.row, { Status: 'rejected' }); msg(m, 'Rejected. It will not render. Retry brings it back.', 'ok'); }
     // a pasted laptop script (Doc = Review) goes back to the laptop, a Kaggle job (Doc only) to Kaggle, a topic to the writer
     if (a === 'retry') { await update(r.row, { Status: r.Doc && r.Doc === r.Review ? 'local-script' : r.Doc ? 'cloud' : '', Notes: '' }); msg(m, 'Queued again.', 'ok'); }
+    if (a === 'uploaded') { await update(r.row, { Status: 'uploaded' }); msg(m, 'Marked uploaded. The laptop deletes the video files within about 2 minutes.', 'ok'); }
     if (a === 'files') { showFiles(await api('files', { row: r.row })); msg(m, ''); }
     if (a !== 'files') { await load(); }
   } catch (e) { msg(m, e.message, 'err'); }
@@ -381,7 +392,7 @@ function dur(sec) {
 }
 const clock = (sec) => { const t = Math.round(Number(sec)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); };
 function tookText(r) {
-  const x = st(r) === 'done' && parseStats(r);
+  const x = (st(r) === 'done' || st(r) === 'uploaded') && parseStats(r);
   return x && Number.isFinite(Number(x.total_s)) ? ' · took ' + dur(x.total_s) : '';
 }
 function statsHtml(x) {
