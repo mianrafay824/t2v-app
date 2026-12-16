@@ -24,12 +24,25 @@ async function api(action, params = {}) {
   if (!cfg.url) throw new Error('Not connected yet. Open Setup.');
   // Always POST: the secret travels in the body, never in a URL (URLs end up in logs and history).
   // text/plain avoids a CORS preflight, which Apps Script cannot answer.
-  const r = await fetch(cfg.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ action, secret: cfg.secret, ...params }) });
+  // a phone on a weak network can hang a request for minutes: give up after API_TIMEOUT_MS so buttons come back
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  const t = ctl ? setTimeout(() => ctl.abort(), API_TIMEOUT_MS) : null;
+  let r;
+  try {
+    r = await fetch(cfg.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action, secret: cfg.secret, ...params }), ...(ctl ? { signal: ctl.signal } : {}) });
+  } catch (e) {
+    throw new Error(e && e.name === 'AbortError' ? 'The Sheet took too long to answer. Check the Queue before sending again.'
+      : 'No connection to the Sheet. Check your internet, then try again.');
+  } finally { if (t) clearTimeout(t); }
   const data = await r.json().catch(() => ({ error: 'The Sheet did not answer with data (check the URL and deployment access "Anyone").' }));
-  if (data.error) throw new Error(data.error);
+  if (!data || typeof data !== 'object') throw new Error('The Sheet sent an answer this app does not understand.');
+  if (data.error) throw new Error(typeof data.error === 'string' ? data.error : 'The Sheet reported a problem.');
   return data;
 }
+const API_TIMEOUT_MS = 60000;
+// only real web links open from a job (a typed "javascript:" link in a Sheet cell could read the saved secret)
+const safeUrl = (u) => (/^https:\/\/[^\s"'<>]+$/i.test(String(u || '').trim()) ? String(u).trim() : '');
 const update = (row, fields) => api('update', { row, fields: JSON.stringify(fields) });
 
 // ---------- views ----------
@@ -228,7 +241,7 @@ async function load() {
   try {
     const d = await api('list');
     if (seq !== loadSequence) return;
-    rows = d.rows.reverse();
+    rows = (Array.isArray(d.rows) ? d.rows : []).filter((r) => r && typeof r === 'object' && Number.isFinite(Number(r.row))).reverse();
     powerFreshUntil = Date.now() + POWER_FRESH_MS;
     clearTimeout(powerTimeout);
     powerTimeout = setTimeout(renderPower, POWER_FRESH_MS + 50);
@@ -380,10 +393,10 @@ function openJob(n) {
       <div class="actions">${acts.join('')}</div><p class="msg" id="j-msg"></p></div>
     <div id="j-live"></div>
     ${r.Notes ? `<div class="card"><div class="muted">Notes</div><pre>${linkify(r.Notes)}</pre></div>` : ''}
-    ${r.Files ? `<div class="card"><a href="${esc(r.Files)}" target="_blank" rel="noopener">Open video + upload kit (private Drive folder)</a></div>` : ''}
-    ${r.Review ? `<div class="card"><a href="${esc(r.Review)}" target="_blank" rel="noopener">Read the script for review</a></div>` : ''}
-    ${r.Doc && r.Doc !== r.Review ? `<div class="card"><a href="${esc(r.Doc)}" target="_blank" rel="noopener">Open script (Google Doc)</a></div>` : ''}
-    ${r.Cloud ? `<div class="card"><a href="${esc(r.Cloud)}" target="_blank" rel="noopener">Open Kaggle run</a></div>` : ''}
+    ${safeUrl(r.Files) ? `<div class="card"><a href="${esc(safeUrl(r.Files))}" target="_blank" rel="noopener">Open video + upload kit (private Drive folder)</a></div>` : ''}
+    ${safeUrl(r.Review) ? `<div class="card"><a href="${esc(safeUrl(r.Review))}" target="_blank" rel="noopener">Read the script for review</a></div>` : ''}
+    ${safeUrl(r.Doc) && r.Doc !== r.Review ? `<div class="card"><a href="${esc(safeUrl(r.Doc))}" target="_blank" rel="noopener">Open script (Google Doc)</a></div>` : ''}
+    ${safeUrl(r.Cloud) ? `<div class="card"><a href="${esc(safeUrl(r.Cloud))}" target="_blank" rel="noopener">Open Kaggle run</a></div>` : ''}
     ${s === 'review' ? '<div class="card muted">Read the script before approving. Facts first.</div>' : ''}
     ${s === 'done' && !r.Cloud && !r.Files ? '<div class="card muted">Rendered on the laptop: the video is in the folder shown in Notes. Videos stay on the laptop, never in Drive. After you upload it to YouTube, press Uploaded to free the laptop\'s disk.</div>' : ''}
     ${s === 'uploaded' && !cleared(r) ? '<div class="card muted">Marked uploaded. The laptop deletes the video files within about 2 minutes while it is on; Notes then say how much space was freed.</div>' : ''}
@@ -414,9 +427,9 @@ async function act(r, a, b) {
 
 function showFiles(d) {
   const order = ['phone-720p.mp4', 'master-1440p.mp4', 'thumbnail.png', 'youtube.txt'];
-  const files = d.files.sort((x, y) => (order.indexOf(x.name) + 1 || 9) - (order.indexOf(y.name) + 1 || 9));
+  const files = (Array.isArray(d.files) ? d.files : []).sort((x, y) => (order.indexOf(x.name) + 1 || 9) - (order.indexOf(y.name) + 1 || 9));
   $('#files').innerHTML = `<div class="card"><div class="muted">Downloads (links expire, tap Get again if one fails)</div>
-      ${files.map((f) => `<div><a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.name)}</a></div>`).join('') || 'No files found.'}</div>
+      ${files.filter((f) => safeUrl(f.url)).map((f) => `<div><a href="${esc(safeUrl(f.url))}" target="_blank" rel="noopener">${esc(f.name)}</a></div>`).join('') || 'No files found.'}</div>
     ${d.youtube ? `<div class="card"><div class="row between"><span class="muted">Upload kit (youtube.txt)</span><button class="ghost" id="copy">Copy</button></div><pre>${esc(d.youtube)}</pre>
       <p class="muted">Tick YouTube's altered/synthetic content box only if an AI presenter or AI footage was used.</p></div>` : ''}`;
   const c = $('#copy');
