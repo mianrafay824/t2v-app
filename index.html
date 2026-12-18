@@ -18,10 +18,12 @@
 <main>
   <section id="v-setup" class="view" hidden>
     <h2>Connect once</h2>
-    <p class="muted">Paste your Sheet web-app URL and SECRET (the same ones as SHEET_URL and SHEET_SECRET in .env). They stay on this device only.</p>
+    <p class="muted">Paste your Sheet web-app URL and SECRET (the same ones as SHEET_URL and SHEET_SECRET in .env). Use your own deployment. Connect only on a trusted device.</p>
     <label>Web-app URL<input id="url" type="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off"></label>
     <label>Secret<input id="secret" type="password" autocomplete="off"></label>
+    <label class="remember"><input id="remember" type="checkbox"> Remember credentials in this browser</label>
     <button id="save">Connect</button>
+    <button class="ghost" id="disconnect">Forget connection</button>
     <p id="setup-msg" class="msg"></p>
     <div class="card" style="margin-top:16px"><b>Phone alerts</b>
       <p class="muted">Get a notification when a video is ready, a job fails, or a script waits for you. Free: install the ntfy app, subscribe to a long topic name only you know, and set the same name as NTFY_TOPIC in Apps Script (Project Settings, Script Properties). The laptop's alerts use it too, so leave NTFY_TOPIC empty in the laptop's .env.</p>
@@ -43,7 +45,7 @@
     <h2>New video</h2>
     <label>Title / topic<input id="n-title" maxlength="200" placeholder="Why the Thanksgiving nor'easter stalled"></label>
     <div class="row">
-      <label>Channel<input id="n-channel" list="channels" placeholder="weather"></label>
+      <label>Channel<input id="n-channel" list="channels" placeholder="weather"><span id="channel-note" class="muted" role="status"></span></label>
       <label>Minutes<input id="n-min" type="number" min="1" max="60" value="12"></label>
     </div>
     <label>Voice<select id="n-voice"><option value="">Channel default</option><option value="am_onyx">Onyx (deep, natural)</option><option value="am_michael">Michael</option><option value="am_fenrir">Fenrir</option><option value="am_puck">Puck</option><option value="am_adam">Adam</option><option value="am_eric">Eric</option><option value="bm_george">George (British)</option></select></label>
@@ -60,7 +62,7 @@
 
   <section id="v-queue" class="view" hidden>
     <div class="row between"><h2>Queue</h2>
-      <select id="filter"><option value="active">Active</option><option value="needs">Needs you</option><option value="done">Done</option><option value="failed">Failed</option><option value="all">All</option></select></div>
+      <select id="filter"><option value="active">Active</option><option value="needs">Needs you</option><option value="done">Done</option><option value="failed">Failed</option><option value="all" selected>All</option></select></div>
     <div id="chips" class="chips"></div>
     <p class="msg" id="power-summary" role="status"></p>
     <p class="msg" id="worker-line" role="status"></p>

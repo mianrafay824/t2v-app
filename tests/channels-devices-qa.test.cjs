@@ -62,9 +62,15 @@ const get = (s) => vm.runInContext(s, ctx);
   assert.match(nowHtml, /Final edit and encode/);
   const dev = element('#now-devices').innerHTML;
   assert.match(dev, /Old PC/);
-  assert.match(dev, /off, last seen 180 min ago/);
+  assert.match(dev, /Offline · last seen 180 min ago/);
   assert.match(dev, /row 2: Final edit and encode/);
   assert.match(element('#now-worker').textContent, /2 of 3 devices on: Office PC, Laptop/);
+  assert.equal(get("validEndpoint('https://script.google.com.evil.invalid/macros/s/x/exec')"), false);
+  assert.equal(get("validEndpoint('https://script.google.com/macros/s/x/exec')"), true);
+  get("devices[0].state = 'blocked: private path'; renderNow()");
+  assert.match(element('#now-worker').textContent, /Needs attention/);
+  assert.doesNotMatch(element('#now-worker').textContent, /private path/);
+  assert.match(element('#now-worker').className, /err/);
   // no device on
   get("devices = devices.map((b) => Object.assign({}, b, { at: " + JSON.stringify(old) + " })); renderNow()");
   assert.match(element('#now-worker').textContent, /No device is on/);
@@ -76,7 +82,17 @@ const get = (s) => vm.runInContext(s, ctx);
   answers.list = { rows: keep.rows, capabilities: { workerHeartbeat: true }, worker: keep.worker };
   await get('load()');
   assert.match(element('#now-job').innerHTML, /Laptop is working on row 3/);
-  assert.equal(element('#now-devices').innerHTML, '');
+  assert.match(element('#now-devices').innerHTML, /Add a laptop/);
+  assert.match(element('#now-devices').innerHTML, /Office PC/);
+  const healthy = new Date().toISOString();
+  for (const [state, label] of [['idle', 'Idle'], ['sleeping (outside RUN_HOURS)', 'Outside render hours'],
+    ['blocked: local detail', 'Needs attention'], ['paused', 'Paused'], ['waiting for the Sheet', 'Waiting for Sheet']]) {
+    const b = {device:'Test Laptop', at:healthy, state};
+    assert.equal(get('deviceDisplay(' + JSON.stringify(b) + ').label'), label);
+  }
+  assert.equal(get('deviceDisplay({at:"bad date"}).detail'), 'no check-in yet');
+  assert.doesNotMatch(get('deviceDisplay({at:' + JSON.stringify(healthy) +
+    ', state:"blocked: C:\\private"}).detail'), /private/);
   assert.match(element('#now-worker').textContent, /Laptop worker is on/);
   answers.list = keep;
   await get('load()');

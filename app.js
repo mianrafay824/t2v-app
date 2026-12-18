@@ -15,13 +15,15 @@ let timer = null;
 let powerFreshUntil = 0;
 let powerTimeout = null;
 let loadSequence = 0;
+let queueState = 'idle';
+const validEndpoint = url => /^https:\/\/script\.google\.com\/(?:a\/[^/?#]+\/)?macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url);
 let openRow = null;
 const POWER_FRESH_MS = 45000;
 const KAGGLE_WAIT_MS = 30 * 60000;
 
 // ---------- API (Apps Script web app) ----------
-async function api(action, params = {}) {
-  if (!cfg.url) throw new Error('Not connected yet. Open Setup.');
+async function api(action, params = {}, connection = cfg) {
+  if (!validEndpoint(connection.url) || !connection.secret) throw new Error('Not connected yet. Open Setup.');
   // Always POST: the secret travels in the body, never in a URL (URLs end up in logs and history).
   // text/plain avoids a CORS preflight, which Apps Script cannot answer.
   // a phone on a weak network can hang a request for minutes: give up after API_TIMEOUT_MS so buttons come back
@@ -29,8 +31,8 @@ async function api(action, params = {}) {
   const t = ctl ? setTimeout(() => ctl.abort(), API_TIMEOUT_MS) : null;
   let r;
   try {
-    r = await fetch(cfg.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action, secret: cfg.secret, ...params }), ...(ctl ? { signal: ctl.signal } : {}) });
+    r = await fetch(connection.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ ...params, action, secret: connection.secret }), ...(ctl ? { signal: ctl.signal } : {}) });
   } catch (e) {
     throw new Error(e && e.name === 'AbortError' ? 'The Sheet took too long to answer. Check the Queue before sending again.'
       : 'No connection to the Sheet. Check your internet, then try again.');
@@ -70,22 +72,40 @@ const linkify = (s) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${
 // ---------- setup ----------
 $('#url').value = cfg.url;
 $('#secret').value = cfg.secret;
+$('#remember').checked = Boolean(cfg.secret);
+function forgetConnection() {
+  localStorage.removeItem('t2vUrl');
+  localStorage.removeItem('t2vSecret');
+}
+$('#disconnect').onclick = () => {
+  forgetConnection();
+  location.reload();
+};
 $('#save').onclick = async () => {
-  cfg.url = $('#url').value.trim();
-  cfg.secret = $('#secret').value.trim();
+  const next = { url: $('#url').value.trim(), secret: $('#secret').value.trim() };
   msg($('#setup-msg'), 'Checking…');
   try {
-    if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(cfg.url)) throw new Error('That is not an Apps Script web-app URL.');
-    await api('list');
-    localStorage.t2vUrl = cfg.url;
-    localStorage.t2vSecret = cfg.secret;
+    if (cfg.url && next.url !== cfg.url) throw new Error('Forget the current connection before changing workspaces.');
+    if (!validEndpoint(next.url)) throw new Error('Enter the deployed Apps Script URL ending in /exec.');
+    if (!next.secret || next.secret === 'change-this-to-any-long-random-words') throw new Error('Set a private Sheet secret first.');
+    const data = await api('list', {}, next);
+    if (!Array.isArray(data.rows)) throw new Error('This deployment did not return a queue.');
+    forgetConnection();
+    if ($('#remember').checked) {
+      localStorage.t2vUrl = next.url;
+      localStorage.t2vSecret = next.secret;
+    }
+    Object.assign(cfg, next);
+    rows = []; devices = []; worker = null; channelList = []; caps = {}; powerFreshUntil = 0;
+    loadSequence++;
     msg($('#setup-msg'), 'Connected.', 'ok');
-    setTimeout(() => show('now'), 600);
+    show('now');
   } catch (e) { msg($('#setup-msg'), e.message, 'err'); }
 };
 
 // ---------- new video ----------
 const countWords = () => {
+  channelNote();
   const w = ($('#n-script').value.match(/\S+/g) || []).length;
   const where = route() === 'laptop' ? 'Keep the laptop awake while it imports and renders. It waits for your approval first.' : 'Kaggle renders this job. This job does not need your laptop.';
   $('#n-count').textContent = w ? `${w} words ≈ ${(w / 160).toFixed(1)} min at a normal pace. ${where}` : 'No script: the laptop will write one from the title, then wait for your approval.';
@@ -108,6 +128,12 @@ $('#n-script').oninput = () => {
   countWords();
 };
 $('#n-route').onchange = () => { routeTouched = true; countWords(); };
+function channelNote() {
+  const name = $('#n-channel').value.trim();
+  $('#channel-note').textContent = name && !chanInfo(name) && route() !== 'cloud'
+    ? 'New channel: the laptop sets up its folder when the job starts.' : '';
+}
+$('#n-channel').oninput = channelNote;
 $('#n-channel').onchange = channelPicked;
 $('#n-min').oninput = () => { $('#n-min').dataset.touched = '1'; };
 countWords();
@@ -166,7 +192,7 @@ function queuePower(jobs, fresh, now = Date.now()) {
 // Is the laptop worker (run.bat) actually running? Only newer backends report it (capabilities.workerHeartbeat).
 const deviceOn = (b, now = Date.now()) => {
   const at = b && Date.parse(b.at);
-  return Boolean(at) && now - at <= WORKER_LATE_MS && !/^stopped/.test(b.state || '');
+  return Boolean(at) && at <= now + 60000 && now - at <= WORKER_LATE_MS && !/^stopped/.test(b.state || '');
 };
 const ago = (at, now = Date.now()) => { const m = Math.max(0, Math.round((now - Date.parse(at)) / 60000)); return m ? m + ' min ago' : 'just now'; };
 // the devices to show: the device list from newer Sheet scripts, else the one heartbeat older ones keep
@@ -176,6 +202,9 @@ function deviceList() {
 }
 function workerState(now = Date.now()) {
   if (!caps.workerHeartbeat) return null;
+  const blocked = deviceList().filter(b => deviceOn(b, now) && /^blocked/i.test(b.state || ''));
+  if (blocked.length) return { on: true, attention: true,
+    text: 'Needs attention · ' + blocked.map(b => b.device).join(', ') };
   if (caps.devices && devices.length > 1) {
     const on = devices.filter((b) => deviceOn(b, now));
     if (!on.length) return { on: false, text: `No device is on (last seen ${ago(devices[0].at, now)}). Start run.bat on one; laptop jobs wait until then.` };
@@ -183,7 +212,7 @@ function workerState(now = Date.now()) {
     return { on: true, text: `${on.length} of ${devices.length} devices on: ${names}.` };
   }
   const at = worker && Date.parse(worker.at);
-  if (!at) return { on: false, text: 'Laptop worker has not checked in yet. Start run.bat on the laptop.' };
+  if (!at || at > now + 60000) return { on: false, text: 'Laptop worker has not checked in yet. Start run.bat on the laptop.' };
   const mins = Math.max(0, Math.round((now - at) / 60000));
   if (/^stopped/.test(worker.state || '') || now - at > WORKER_LATE_MS) {
     return { on: false, text: `Laptop worker is off (last seen ${mins} min ago). Start run.bat on the laptop; laptop jobs wait until then.` };
@@ -199,12 +228,14 @@ function renderPower() {
   const wl = $('#worker-line');
   if (wl) {
     const local = rows.some((r) => jobPower(r).kind === 'local');
-    msg(wl, w ? w.text : '', w ? (w.on ? 'ok' : local ? 'err' : '') : '');
+    msg(wl, w ? w.text : '', w ? (w.attention ? 'err' : w.on ? 'ok' : local ? 'err' : '') : '');
   }
   const panel = $('#j-power');
   if (!panel) return;
   const r = rows.find((x) => x.row === openRow);
-  if (!fresh || !r) return msg(panel, 'Laptop requirement unconfirmed. Refresh the queue.', 'err');
+  if (!fresh || !r) return queueState === 'failed'
+    ? msg(panel, 'Laptop requirement unconfirmed. Refresh the queue.', 'err')
+    : msg(panel, 'Checking the queue…');
   const p = jobPower(r);
   const overdue = p.overdue ? ' Waiting over 30 minutes. Check Apps Script → Executions for cloudTick before retrying.' : '';
   const off = p.kind === 'local' && w && !w.on ? ' ' + w.text : '';
@@ -237,6 +268,8 @@ const meta = (...parts) => parts.filter((x) => x !== '' && x !== null && x !== u
 
 async function load() {
   const seq = ++loadSequence;
+  queueState = 'loading';
+  renderPower();
   $('#sync').textContent = 'syncing…';
   try {
     const d = await api('list');
@@ -256,10 +289,13 @@ async function load() {
     render();
     renderNow();
     renderJobLive();
+    queueState = 'loaded';
     $('#sync').textContent = 'updated ' + new Date().toLocaleTimeString([], { timeStyle: 'short' });
   } catch (e) {
     if (seq !== loadSequence) return;
     powerFreshUntil = 0;
+    queueState = 'failed';
+    renderNow();
     $('#sync').textContent = '';
     $('#jobs').innerHTML = `<li class="msg err">${esc(e.message)}</li>`;
   }
@@ -320,14 +356,19 @@ function renderNow() {
   const w = fresh ? workerState() : null;
   msg($('#now-worker'), !fresh ? 'Checking the laptop…'
     : w ? w.text + (paused ? ' Queue is paused: the current job finishes, no new one starts.' : '')
-    : 'Update the Sheet script to see the laptop here.', w ? (w.on && !paused ? 'ok' : 'err') : '');
+    : 'Update the Sheet script to see the laptop here.', w ? (w.on && !w.attention && !paused ? 'ok' : 'err') : '');
   const pb = $('#pause');
   if (pb) { pb.hidden = !caps.pause; pb.textContent = paused ? 'Resume queue' : 'Pause queue'; }
   const live = fresh ? liveDevices() : [];
   box.innerHTML = live.length ? live.map((b) => liveCard(b.job, true, b)).join('')
-    : w && w.on ? `<div class="card muted">${paused ? 'Paused. Press Resume queue to carry on.' : 'Nothing running right now. The next job starts within a minute.'}</div>` : '';
+    : w && w.on ? `<div class="card muted">${paused ? 'Paused. Press Resume queue to carry on.' : 'No active render reported. Check device status below.'}</div>` : '';
   const dbox = $('#now-devices');
-  if (dbox) dbox.innerHTML = fresh ? devicesHtml() : '';
+  if (dbox) {
+    const expanded = dbox.querySelector?.('details')?.open;
+    dbox.innerHTML = fresh ? devicesHtml() : '<p class="muted">Waiting for a fresh device list…</p>';
+    const guide = dbox.querySelector?.('details');
+    if (guide && expanded) guide.open = true;
+  }
   const needs = rows.filter((r) => st(r) === 'review' && r.Approve !== true);
   $('#now-needs').innerHTML = needs.length ? `<div class="card need" data-row="${needs[needs.length - 1].row}">
     <div class="big">${needs.length}</div><div><b>${needs.length === 1 ? 'script needs' : 'scripts need'} your review</b></div>
@@ -347,17 +388,41 @@ function renderJobLive() {
   const b = Date.now() < powerFreshUntil ? liveDevices().find((x) => x.row === openRow) : null;
   box.innerHTML = b ? liveCard(b.job, false, b) : '';
 }
-// Devices card on Now: one line per device, only when more than one device has checked in
+// A heartbeat means the worker is reachable, not necessarily ready for a new render.
+function deviceDisplay(b, now) {
+  const state = String(b.state || '').toLowerCase();
+  const last = Number.isFinite(Date.parse(b.at)) ? 'last seen ' + ago(b.at, now) : 'no check-in yet';
+  if (!deviceOn(b, now)) return { label: 'Offline', detail: last, on: false };
+  if (state.startsWith('blocked')) return { label: 'Needs attention', detail: 'Check the worker window on this laptop.', on: true };
+  if (state.startsWith('sleeping')) return { label: 'Outside render hours', detail: last, on: true };
+  if (state.startsWith('waiting')) return { label: 'Waiting for Sheet', detail: last, on: true };
+  if (state.startsWith('paused')) return { label: 'Paused', detail: last, on: true };
+  if (b.row || state === 'working') return { label: 'Working', detail: b.row
+    ? 'row ' + Number(b.row) + (b.job && STAGES[b.job.stage] ? ': ' + STAGES[b.job.stage] : '') : last, on: true };
+  if (paused) return { label: 'Queue paused', detail: last, on: true };
+  return { label: state === 'idle' ? 'Idle' : 'Connected', detail: last, on: true };
+}
+// Enrolment is local: credentials must never be put in a URL or downloaded through GitHub Pages.
 function devicesHtml(now = Date.now()) {
   const list = deviceList();
-  if (list.length < 2) return '';
-  const line = (b) => {
-    const on = deviceOn(b, now);
-    const doing = !on ? 'off, last seen ' + ago(b.at, now)
-      : b.row ? 'row ' + Number(b.row) + (b.job && STAGES[b.job.stage] ? ': ' + STAGES[b.job.stage] : '') : 'idle';
-    return `<div class="dev"><span class="dot ${on ? 'on' : ''}"></span><b>${esc(b.device)}</b><span class="muted">${esc(doing)}</span></div>`;
-  };
-  return `<div class="card"><div class="muted">Devices</div>${list.map(line).join('')}</div>`;
+  const lines = list.map((b) => {
+    const d = deviceDisplay(b, now);
+    const tone = !d.on ? 'offline' : ['Working', 'Idle'].includes(d.label) ? 'active' : 'attention';
+    const seen = d.detail.startsWith('last seen') || !d.on ? '' : ' · last seen ' + ago(b.at, now);
+    return `<div class="dev ${tone}"><span class="dot"></span><b>${esc(b.device)}</b><span class="muted">${esc(d.label + ' · ' + d.detail + seen)}</span></div>`;
+  });
+  const empty = caps.devices
+    ? 'No laptop has checked in yet. Start its worker to see it here.'
+    : 'This Sheet version does not report all devices. Confirm the Sheet supports multiple workers before starting a second laptop.';
+  return `<div class="card fleet"><div class="fleet-head"><b>Devices</b><span>${list.filter(b => deviceDisplay(b, now).label === 'Working').length} working · ${list.length} known</span></div>${lines.join('') || `<p class="muted">${empty}</p>`}
+    <details><summary>Add a laptop</summary>
+      <ol>
+        <li>On your main laptop, run <code>make_device_pack.bat</code>. This private kit gives access to your queue. Never send it to customers.</li>
+        <li>Copy the entire kit privately. It contains settings and keys, so don’t upload it or share it publicly.</li>
+        <li>Run <code>new_device.bat</code> on the new laptop. Give it a unique name, keep it render-only, and start the worker only after setup and the Sheet check pass.</li>
+      </ol>
+      <p class="muted">Confirm the deployed Sheet supports locked job claims before running two laptops. A check-in alone does not verify setup. If it doesn’t appear, check the installer or worker window on that laptop.</p>
+    </details></div>`;
 }
 $('#pause').onclick = async () => {
   const b = $('#pause');
@@ -417,7 +482,8 @@ async function act(r, a, b) {
     if (a === 'approve') { await update(r.row, { Approve: true }); msg(m, 'Approved. The laptop renders it next.', 'ok'); }
     if (a === 'reject') { await update(r.row, { Status: 'rejected' }); msg(m, 'Rejected. It will not render. Retry brings it back.', 'ok'); }
     // a pasted laptop script (Doc = Review) goes back to the laptop, a Kaggle job (Doc only) to Kaggle, a topic to the writer
-    if (a === 'retry') { await update(r.row, { Status: r.Doc && r.Doc === r.Review ? 'local-script' : r.Doc ? 'cloud' : '', Notes: '' }); msg(m, 'Queued again.', 'ok'); }
+    if (a === 'retry') { await update(r.row, { Status: r.Doc && r.Doc === r.Review ? 'local-script' : r.Doc ? 'cloud' : '', Notes: '' }); msg(m, /channel.*not set up/i.test(r.Notes || '') && (!r.Doc || r.Doc === r.Review)
+      ? 'Queued again. The laptop sets up the channel first.' : 'Queued again.', 'ok'); }
     if (a === 'uploaded') { await update(r.row, { Status: 'uploaded' }); msg(m, 'Marked uploaded. The laptop deletes the video files within about 2 minutes.', 'ok'); }
     if (a === 'files') { showFiles(await api('files', { row: r.row })); msg(m, ''); }
     if (a !== 'files') { await load(); }
@@ -518,6 +584,7 @@ function renderChips() {
 }
 // picking a channel fills its usual length when the minutes are still the default
 function channelPicked() {
+  channelNote();
   const c = chanInfo($('#n-channel').value);
   const m = $('#n-min');
   if (c && Number(c.minutes) > 0 && (!m.dataset.touched)) m.value = String(c.minutes);
