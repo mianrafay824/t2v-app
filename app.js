@@ -116,7 +116,7 @@ $('#submit').onclick = async () => {
   b.disabled = true;
   msg($('#n-msg'), 'Sending…');
   try {
-    const p = { title: $('#n-title').value, channel: $('#n-channel').value.trim().toLowerCase(), minutes: $('#n-min').value, script: $('#n-script').value };
+    const p = { title: $('#n-title').value, channel: $('#n-channel').value.trim().toLowerCase(), minutes: $('#n-min').value, voice: $('#n-voice').value, script: $('#n-script').value };
     if (route()) p.route = route();
     if (p.route === 'laptop' && !p.channel) throw new Error('Pick the channel for a laptop render (the same as the CHANNEL: line in the script).');
     const r = await api('submit', p);
