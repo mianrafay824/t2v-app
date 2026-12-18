@@ -39,6 +39,17 @@ Needs the `submit` and `files` actions in `sheet/apps_script.gs` of the topic2vi
   Needs topic2video's `Stats` column (written by the laptop worker and cloudTick).
 - Move to Kaggle / Move to laptop (job screen): for pasted scripts only, before the laptop starts rendering. Moving a running
   Kaggle job to the laptop does not stop the Kaggle run; its result is ignored. Needs the `move` action in the Sheet script.
+- Job controls (job screen; needs topic2video's `jobctl` action in `sheet/apps_script.gs`):
+  - Pause job / Resume job: one job only. A running import or render stops within about a minute; Resume puts it
+    back (a render carries on from its finished steps). A script Claude is writing finishes first.
+  - Reject: at any stage, not only at review. A running step stops. Reject video on a finished laptop video deletes
+    its files on that laptop. On a Kaggle job the run is not stopped; its result is ignored. Retry brings it back.
+  - Hand to <laptop> (or Hand to another laptop with three or more): a pasted laptop script, or a topic not started,
+    goes to the other laptop. A running render stops; the other laptop reads the script again and renders it if you
+    had approved it. A script Claude wrote on a laptop, and a finished video, stay on their laptop.
+- Devices card (Now): Pause / Resume per device. That device finishes its current job and starts nothing new; the
+  others carry on. Pause queue still pauses every device.
+- New: a channel typed that no device has yet says "New channel: the laptop sets up its folder when the job starts."
 - Needs you: a red count on the Queue button (and on the installed app's icon where the phone supports it) for scripts waiting
   for approval, jobs that failed in the last 24 h, and Kaggle jobs not started after 30 minutes. Filter "Needs you" lists them.
 - Phone alerts (Setup): the app cannot push alerts by itself while closed, so alerts go through the free ntfy app.
