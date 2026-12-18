@@ -5,6 +5,9 @@ let rows = [];
 let caps = {}; // what the deployed Sheet backend supports (sent with list); empty on older deployments
 let worker = null; // the laptop worker's last heartbeat {at, state, row, job}, every 30 s while working, 2 min idle
 let paused = false; // the app's Pause switch for the laptop queue (backend capability "pause")
+let pausedDevices = []; // devices paused on their own (backend capability "devicePause"); the others carry on
+let loading = false; // a list request is on its way (the job screen says "Checking the queue…", not a red warning)
+let loadFailed = false; // the last list request failed
 let sheetProblem = ''; // the Sheet's header row doesn't fit its data (newer backends report it with list)
 let devices = []; // every device that runs the worker: [{device, at, state, row, job}] (capability "devices")
 let channelList = []; // channels the devices know: [{name, display, niche, minutes, accent, devices}] (capability "channels")
@@ -109,6 +112,7 @@ $('#n-script').oninput = () => {
 };
 $('#n-route').onchange = () => { routeTouched = true; countWords(); };
 $('#n-channel').onchange = channelPicked;
+$('#n-channel').oninput = newChannelHint;
 $('#n-min').oninput = () => { $('#n-min').dataset.touched = '1'; };
 countWords();
 $('#submit').onclick = async () => {
@@ -139,7 +143,9 @@ function jobPower(r, now = Date.now()) {
   const s = st(r);
   if (s === 'uploaded') return cleared(r) ? { kind: 'idle', text: 'Laptop not needed for this job now.' }
     : { kind: 'local', text: 'Keep the laptop on: it deletes this video\'s files within about 2 minutes.' };
+  if (s === 'rejected' && rejectedVideo(r)) return { kind: 'local', text: 'Keep the laptop on: it deletes this video\'s files within about 2 minutes.' };
   if (POWER_TERMINAL.has(s)) return { kind: 'idle', text: 'Laptop not needed for this job now.' };
+  if (s === 'held') return { kind: 'idle', text: 'Paused: no laptop needed until you press Resume job.' };
   if (POWER_CLOUD.has(s)) {
     const updated = Date.parse(r.Updated);
     const overdue = s === 'cloud' && Number.isFinite(updated) && now - updated >= KAGGLE_WAIT_MS;
@@ -204,7 +210,8 @@ function renderPower() {
   const panel = $('#j-power');
   if (!panel) return;
   const r = rows.find((x) => x.row === openRow);
-  if (!fresh || !r) return msg(panel, 'Laptop requirement unconfirmed. Refresh the queue.', 'err');
+  if (!r) return msg(panel, '', '');
+  if (!fresh) return loading && !loadFailed ? msg(panel, 'Checking the queue…', '') : msg(panel, 'Laptop requirement unconfirmed. Refresh the queue.', 'err');
   const p = jobPower(r);
   const overdue = p.overdue ? ' Waiting over 30 minutes. Check Apps Script → Executions for cloudTick before retrying.' : '';
   const off = p.kind === 'local' && w && !w.on ? ' ' + w.text : '';
@@ -215,12 +222,15 @@ function label(r) {
   if (!s) return ['queued', ''];
   if (s === 'done') return ['done', 'done'];
   if (s === 'uploaded') return cleared(r) ? ['uploaded', 'done'] : ['uploaded, deleting files', 'run'];
-  if (s === 'failed' || s === 'rejected') return [s, 'failed'];
+  if (s === 'rejected') return [rejectedVideo(r) ? 'rejected, deleting files' : 'rejected', 'failed'];
+  if (s === 'failed') return [s, 'failed'];
+  if (s === 'held') return ['paused', 'paused'];
   if (s === 'review') return [r.Approve === true ? 'approved, waiting' : 'needs review', 'review'];
   if (s === 'cloud') return jobPower(r).overdue ? ['cloud start overdue', 'failed'] : ['waiting for Apps Script', 'run'];
   if (s === 'cloud-queued') return ['queued on Kaggle', 'run'];
   if (s === 'cloud-rendering') return ['rendering on Kaggle', 'run'];
-  if (s === 'local-script') return ['waiting for the laptop', 'run'];
+  if (s === 'local-script') return [r.Device ? 'waiting for ' + r.Device : 'waiting for the laptop', 'run'];
+  if (s === 'approved') return ['approved, render starts soon', 'run'];
   if (s === 'importing') return ['laptop is reading the script', 'run'];
   if (s === 'writing') return ['laptop is writing the script', 'run'];
   if (s === 'rendering') return ['rendering on the laptop', 'run'];
@@ -237,6 +247,7 @@ const meta = (...parts) => parts.filter((x) => x !== '' && x !== null && x !== u
 
 async function load() {
   const seq = ++loadSequence;
+  loading = true;
   $('#sync').textContent = 'syncing…';
   try {
     const d = await api('list');
@@ -252,6 +263,9 @@ async function load() {
     fillChannels();
     sheetProblem = String(d.sheetProblem || '');
     paused = Boolean(d.paused);
+    pausedDevices = Array.isArray(d.pausedDevices) ? d.pausedDevices.map(String) : [];
+    loading = false;
+    loadFailed = false;
     showRoute();
     render();
     renderNow();
@@ -259,6 +273,8 @@ async function load() {
     $('#sync').textContent = 'updated ' + new Date().toLocaleTimeString([], { timeStyle: 'short' });
   } catch (e) {
     if (seq !== loadSequence) return;
+    loading = false;
+    loadFailed = true;
     powerFreshUntil = 0;
     $('#sync').textContent = '';
     $('#jobs').innerHTML = `<li class="msg err">${esc(e.message)}</li>`;
@@ -328,6 +344,7 @@ function renderNow() {
     : w && w.on ? `<div class="card muted">${paused ? 'Paused. Press Resume queue to carry on.' : 'Nothing running right now. The next job starts within a minute.'}</div>` : '';
   const dbox = $('#now-devices');
   if (dbox) dbox.innerHTML = fresh ? devicesHtml() : '';
+  document.querySelectorAll('#now-devices [data-dev]').forEach((b) => (b.onclick = () => pauseDevice(b.dataset.dev, b)));
   const needs = rows.filter((r) => st(r) === 'review' && r.Approve !== true);
   $('#now-needs').innerHTML = needs.length ? `<div class="card need" data-row="${needs[needs.length - 1].row}">
     <div class="big">${needs.length}</div><div><b>${needs.length === 1 ? 'script needs' : 'scripts need'} your review</b></div>
@@ -353,11 +370,26 @@ function devicesHtml(now = Date.now()) {
   if (list.length < 2) return '';
   const line = (b) => {
     const on = deviceOn(b, now);
+    const off = devPaused(b.device);
     const doing = !on ? 'off, last seen ' + ago(b.at, now)
-      : b.row ? 'row ' + Number(b.row) + (b.job && STAGES[b.job.stage] ? ': ' + STAGES[b.job.stage] : '') : 'idle';
-    return `<div class="dev"><span class="dot ${on ? 'on' : ''}"></span><b>${esc(b.device)}</b><span class="muted">${esc(doing)}</span></div>`;
+      : (b.row ? 'row ' + Number(b.row) + (b.job && STAGES[b.job.stage] ? ': ' + STAGES[b.job.stage] : '') : 'idle') + (off ? ', paused' : '');
+    const btn = caps.devicePause ? `<button class="ghost small" data-dev="${esc(b.device)}">${off ? 'Resume' : 'Pause'}</button>` : '';
+    return `<div class="dev"><span class="dot ${on ? 'on' : ''}"></span><b>${esc(b.device)}</b><span class="muted">${esc(doing)}</span>${btn}</div>`;
   };
   return `<div class="card"><div class="muted">Devices</div>${list.map(line).join('')}</div>`;
+}
+const devPaused = (name) => pausedDevices.some((d) => d.toLowerCase() === String(name || '').toLowerCase());
+// Pause one device: its current job finishes, it starts nothing new; the other devices carry on
+async function pauseDevice(name, b) {
+  const on = !devPaused(name);
+  b.disabled = true;
+  try {
+    const r = await api('pause', { device: name, paused: on });
+    pausedDevices = Array.isArray(r.pausedDevices) ? r.pausedDevices.map(String) : pausedDevices;
+    msg($('#now-msg'), on ? `${name} paused. It finishes its current job and starts nothing new; the other devices carry on.`
+      : `${name} resumed.`, 'ok');
+    renderNow();
+  } catch (e) { msg($('#now-msg'), e.message, 'err'); b.disabled = false; }
 }
 $('#pause').onclick = async () => {
   const b = $('#pause');
@@ -415,12 +447,23 @@ async function act(r, a, b) {
   msg(m, 'Working…');
   try {
     if (a === 'approve') { await update(r.row, { Approve: true }); msg(m, 'Approved. The laptop renders it next.', 'ok'); }
-    if (a === 'reject') { await update(r.row, { Status: 'rejected' }); msg(m, 'Rejected. It will not render. Retry brings it back.', 'ok'); }
+    if (a === 'reject') {
+      if (caps.jobControl) await api('jobctl', { row: r.row, op: 'reject' }); else await update(r.row, { Status: 'rejected' });
+      msg(m, 'Rejected. It will not render. Retry brings it back.', 'ok');
+    }
     // a pasted laptop script (Doc = Review) goes back to the laptop, a Kaggle job (Doc only) to Kaggle, a topic to the writer
-    if (a === 'retry') { await update(r.row, { Status: r.Doc && r.Doc === r.Review ? 'local-script' : r.Doc ? 'cloud' : '', Notes: '' }); msg(m, 'Queued again.', 'ok'); }
+    if (a === 'retry') {
+      const noChannel = /not set up on this laptop|Channel '.*' is not set up/i.test(String(r.Notes || ''));
+      await update(r.row, { Status: r.Doc && r.Doc === r.Review ? 'local-script' : r.Doc ? 'cloud' : '', Notes: '' });
+      msg(m, noChannel ? 'Queued again. The laptop sets up the channel first.' : 'Queued again.', 'ok');
+    }
     if (a === 'uploaded') { await update(r.row, { Status: 'uploaded' }); msg(m, 'Marked uploaded. The laptop deletes the video files within about 2 minutes.', 'ok'); }
     if (a === 'files') { showFiles(await api('files', { row: r.row })); msg(m, ''); }
-    if (a !== 'files') { await load(); }
+    if (a !== 'files') {
+      await load();
+      // show the job again with its new buttons (an Approve button stayed after approving)
+      if (openRow === r.row) { const keep = $('#j-msg').textContent; openJob(r.row); msg($('#j-msg'), keep, 'ok'); }
+    }
   } catch (e) { msg(m, e.message, 'err'); }
   b.disabled = false;
 }
@@ -521,6 +564,82 @@ function channelPicked() {
   const c = chanInfo($('#n-channel').value);
   const m = $('#n-min');
   if (c && Number(c.minutes) > 0 && (!m.dataset.touched)) m.value = String(c.minutes);
+  newChannelHint();
+}
+// a channel typed that no device has yet is fine: the laptop sets up its folder when the job starts (no error, no block)
+function newChannelHint() {
+  const el = $('#n-chan-hint');
+  if (!el) return;
+  const name = $('#n-channel').value.trim().toLowerCase();
+  el.textContent = name && channelList.length && !chanInfo(name) ? 'New channel: the laptop sets up its folder when the job starts.' : '';
+}
+
+// ---------- one job's controls: pause, resume, reject, hand over (backend capability "jobControl") ----------
+// Laptop statuses a job can be paused from (writing uses Claude, so it finishes first); see sheet/apps_script.gs
+const HOLD_FROM = new Set(['', 'queued', 'local-script', 'importing', 'review', 'approved', 'rendering']);
+const HANDOFF_FROM = new Set(['local-script', 'importing', 'review', 'approved', 'rendering', 'held', 'failed', 'rejected']);
+const RUNNING = new Set(['importing', 'rendering', 'writing']);
+const isPasted = (r) => Boolean(r.Doc) && r.Doc === r.Review;
+const rejectedVideo = (r) => /^Rejected after render/.test(String(r.Notes || ''));
+// the other devices a job can be handed to: every device that has checked in, except the one that has the job
+function handoffTargets(r) {
+  if (!caps.jobControl) return [];
+  const s = st(r);
+  const topicOnly = !r.Doc && (s === '' || s === 'queued');
+  if (!topicOnly && !(isPasted(r) && HANDOFF_FROM.has(s))) return [];
+  const holder = String(r.Device || '').trim().toLowerCase();
+  const others = deviceList().map((b) => String(b.device)).filter((d) => d && d.toLowerCase() !== holder);
+  if (!others.length) return [];
+  return others.length > 1 && holder ? [...others, ''] : others; // '' = any laptop but this one
+}
+function jobControls(r) {
+  if (!caps.jobControl) return [];
+  const s = st(r);
+  const out = [];
+  if (s === 'held') out.push('<button data-c="resume">Resume job</button>');
+  else if (HOLD_FROM.has(s)) out.push('<button class="ghost" data-c="hold">Pause job</button>');
+  if (!['rejected', 'uploaded', 'planned', 'review'].includes(s) && !(s === 'done' && r.Cloud)) {
+    out.push(`<button class="ghost" data-c="reject">${s === 'done' ? 'Reject video' : 'Reject'}</button>`);
+  }
+  handoffTargets(r).forEach((d) => out.push(`<button class="ghost" data-c="handoff" data-to="${esc(d)}">${d ? 'Hand to ' + esc(d) : 'Hand to another laptop'}</button>`));
+  return out;
+}
+function controlQuestion(r, op, to) {
+  const s = st(r);
+  const running = RUNNING.has(s) && liveDevices().some((b) => b.row === r.row);
+  const where = r.Device ? ' on ' + r.Device : '';
+  if (op === 'hold') return `Pause ${jobName(r)}?` + (running ? ` The laptop${where} stops it within a minute.` : '') +
+    ' Resume puts it back in the queue' + (s === 'rendering' ? ' and the render carries on from its finished steps.' : '.');
+  if (op === 'reject') {
+    if (s === 'done') return `Reject ${jobName(r)}? The laptop deletes the video files (script, notes and stats stay). Retry renders it again.`;
+    return `Reject ${jobName(r)}?` + (running ? ` The laptop${where} stops it within a minute.` : '') +
+      (s.startsWith('cloud') ? ' The Kaggle run is not stopped; its result is ignored.' : '') + ' Retry brings it back.';
+  }
+  if (op === 'handoff') {
+    const target = to || 'another laptop';
+    if (!r.Doc) return `Hand ${jobName(r)} to ${target}? Only ${target} will start it.`;
+    const approved = r.Approve === true || ['approved', 'rendering'].includes(s);
+    return `Hand ${jobName(r)} to ${target}?` + (running ? ` The laptop${where} stops its work within a minute (its partial files stay there).` : '') +
+      ` ${target} reads the script again and ` + (approved ? 'renders it (your approval is kept).' : 'waits for your approval.');
+  }
+  return '';
+}
+async function control(r, op, b) {
+  const to = b.dataset.to || '';
+  if (!confirm(controlQuestion(r, op, to))) return;
+  const m = $('#j-msg');
+  b.disabled = true;
+  msg(m, 'Working…');
+  try {
+    const d = await api('jobctl', { row: r.row, op, ...(op === 'handoff' ? { to } : {}) });
+    await load();
+    openJob(r.row);
+    const stop = d.stopping ? ` ${d.device || 'The laptop'} stops it within a minute.` : '';
+    msg($('#j-msg'), op === 'hold' ? 'Paused.' + stop + ' Press Resume job to carry on.'
+      : op === 'resume' ? 'Resumed. It is back in the queue.'
+      : op === 'reject' ? (d.deletesFiles ? 'Rejected. The laptop deletes the video files within about 2 minutes.' : 'Rejected.' + stop + ' Retry brings it back.')
+      : `Handed to ${d.to || 'the next free laptop'}.` + stop + (d.keepsApproval ? ' It renders there without asking again.' : r.Doc ? ' Approve it when it asks.' : ''), 'ok');
+  } catch (e) { msg(m, e.message, 'err'); b.disabled = false; }
 }
 
 // ---------- move a job between Kaggle and the laptop ----------
@@ -595,6 +714,8 @@ function jobExtras(r) {
   const why = needsYou(r);
   if (why) $('#j-msg').insertAdjacentHTML('beforebegin', `<p class="msg err">Needs you: ${esc(why)}.</p>`);
   const box = $('#job .actions');
+  jobControls(r).forEach((h) => box.insertAdjacentHTML('beforeend', h));
+  document.querySelectorAll('#job [data-c]').forEach((b) => (b.onclick = () => control(r, b.dataset.c, b)));
   moveTargets(r).forEach((to) => {
     box.insertAdjacentHTML('beforeend', `<button class="ghost" data-move="${to}">${to === 'cloud' ? 'Move to Kaggle' : 'Move to laptop'}</button>`);
   });
