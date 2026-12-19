@@ -378,12 +378,27 @@ function devicesHtml(now = Date.now()) {
     const doing = !on ? 'off, last seen ' + ago(b.at, now)
       : (b.row ? 'row ' + Number(b.row) + (b.job && STAGES[b.job.stage] ? ': ' + STAGES[b.job.stage] : '') : 'idle') + (off ? ', paused' : '');
     const btn = caps.devicePause ? `<button class="ghost small" data-dev="${esc(b.device)}">${off ? 'Resume' : 'Pause'}</button>` : '';
+    const hl = healthLine(b);
+    const health = hl ? `<div class="dev-ch ${hl.low ? 'low' : 'muted'}">${esc(hl.text)}</div>` : '';
     const chans = devChannels(b.device);
     const chanLine = caps.deviceChannels ? `<div class="dev-ch muted">Channels: ${esc(chans.length ? chans.map(chanName).join(', ') : 'all')}
       <button class="link" data-devch="${esc(b.device)}">Change</button></div>` : '';
-    return `<div class="dev"><span class="dot ${on ? 'on' : ''}"></span><b>${esc(b.device)}</b><span class="muted">${esc(doing)}</span>${btn}</div>${chanLine}`;
+    return `<div class="dev"><span class="dot ${on ? 'on' : ''}"></span><b>${esc(b.device)}</b><span class="muted">${esc(doing)}</span>${btn}</div>${health}${chanLine}`;
   };
   return `<div class="card"><div class="muted">Devices</div>${list.map(line).join('')}</div>`;
+}
+// free disk and charger from the device's heartbeat (capability "deviceHealth"), with what runs low in front
+const LOW_DISK_GB = 20, LOW_BATTERY = 25;
+function healthLine(b) {
+  if (!b) return null;
+  const disk = Number.isFinite(b.disk_gb) && b.disk_gb !== null ? b.disk_gb : null;
+  const bat = Number.isFinite(b.battery) && b.battery !== null ? Math.round(b.battery) : null;
+  const parts = [];
+  let low = false;
+  if (disk !== null) { parts.push(`${disk < 10 ? disk.toFixed(1) : Math.round(disk)} GB free`); if (disk < LOW_DISK_GB) { low = true; parts[0] = 'Low disk: ' + parts[0]; } }
+  if (b.plugged === true) parts.push(bat !== null ? `on charger ${bat}%` : 'on mains power');
+  else if (b.plugged === false) { parts.push(bat !== null ? `on battery ${bat}%` : 'on battery'); if (bat !== null && bat <= LOW_BATTERY) low = true; }
+  return parts.length ? { text: parts.join(' · '), low } : null;
 }
 // the channels a laptop renders ([] = every channel), set from the Devices card
 function devChannels(name) {

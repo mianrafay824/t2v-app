@@ -51,6 +51,8 @@ Needs the `submit` and `files` actions in `sheet/apps_script.gs` of the topic2vi
   others carry on. Pause queue still pauses every device.
 - Channels per laptop (Devices card): Change sets the channels a laptop renders (empty = every channel). It then starts
   only new jobs of those channels. A job nobody takes shows "no laptop takes this channel" and counts in Needs you.
+- Disk and charger (Devices card): each laptop's free disk and whether it is on the charger or on battery, in red when
+  disk is under 20 GB or battery at 25% or less. The Sheet sends one phone alert when that happens (ntfy).
 - New: a channel typed that no device has yet says "New channel: the laptop sets up its folder when the job starts."
 - Needs you: a red count on the Queue button (and on the installed app's icon where the phone supports it) for scripts waiting
   for approval, jobs that failed in the last 24 h, and Kaggle jobs not started after 30 minutes. Filter "Needs you" lists them.
