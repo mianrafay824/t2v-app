@@ -44,7 +44,7 @@ Needs the `submit` and `files` actions in `sheet/apps_script.gs` of the topic2vi
     back (a render carries on from its finished steps). A script Claude is writing finishes first.
   - Reject: at any stage, not only at review. A running step stops. Reject video on a finished laptop video deletes
     its files on that laptop. On a Kaggle job the run is not stopped; its result is ignored. Retry brings it back.
-  - Hand to <laptop> (or Hand to another laptop with three or more): a pasted laptop script, or a topic not started,
+  - Hand to <laptop> (only laptops that are on and not paused; Hand to another laptop with three or more): a pasted laptop script, or a topic not started,
     goes to the other laptop. A running render stops; the other laptop reads the script again and renders it if you
     had approved it. A script Claude wrote on a laptop, and a finished video, stay on their laptop.
 - Devices card (Now): Pause / Resume per device. That device finishes its current job and starts nothing new; the

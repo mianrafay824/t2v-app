@@ -639,7 +639,9 @@ function handoffTargets(r) {
   const topicOnly = !r.Doc && (s === '' || s === 'queued');
   if (!topicOnly && !(isPasted(r) && HANDOFF_FROM.has(s))) return [];
   const holder = String(r.Device || '').trim().toLowerCase();
-  const others = deviceList().map((b) => String(b.device)).filter((d) => d && d.toLowerCase() !== holder);
+  // only laptops that are on and not paused: a job handed to an off laptop would wait for it
+  const others = deviceList().filter((b) => deviceOn(b) && !devPaused(b.device)).map((b) => String(b.device))
+    .filter((d) => d && d.toLowerCase() !== holder);
   if (!others.length) return [];
   return others.length > 1 && holder ? [...others, ''] : others; // '' = any laptop but this one
 }
