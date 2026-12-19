@@ -5,7 +5,8 @@ let rows = [];
 let caps = {}; // what the deployed Sheet backend supports (sent with list); empty on older deployments
 let worker = null; // the laptop worker's last heartbeat {at, state, row, job}, every 30 s while working, 2 min idle
 let paused = false; // the app's Pause switch for the laptop queue (backend capability "pause")
-let pausedDevices = []; // devices paused on their own (backend capability "devicePause"); the others carry on
+let pausedDevices = [];
+let deviceChannels = {}; // {device: [channels]} each laptop renders (capability "deviceChannels"); not listed = all // devices paused on their own (backend capability "devicePause"); the others carry on
 let loading = false; // a list request is on its way (the job screen says "Checking the queue…", not a red warning)
 let loadFailed = false; // the last list request failed
 let sheetProblem = ''; // the Sheet's header row doesn't fit its data (newer backends report it with list)
@@ -219,6 +220,7 @@ function renderPower() {
 }
 function label(r) {
   const s = st(r);
+  if (noLaptopTakes(r)) return ['no laptop takes this channel', 'failed'];
   if (!s) return ['queued', ''];
   if (s === 'done') return ['done', 'done'];
   if (s === 'uploaded') return cleared(r) ? ['uploaded', 'done'] : ['uploaded, deleting files', 'run'];
@@ -264,6 +266,7 @@ async function load() {
     sheetProblem = String(d.sheetProblem || '');
     paused = Boolean(d.paused);
     pausedDevices = Array.isArray(d.pausedDevices) ? d.pausedDevices.map(String) : [];
+    deviceChannels = d.deviceChannels && typeof d.deviceChannels === 'object' && !Array.isArray(d.deviceChannels) ? d.deviceChannels : {};
     loading = false;
     loadFailed = false;
     showRoute();
@@ -345,6 +348,7 @@ function renderNow() {
   const dbox = $('#now-devices');
   if (dbox) dbox.innerHTML = fresh ? devicesHtml() : '';
   document.querySelectorAll('#now-devices [data-dev]').forEach((b) => (b.onclick = () => pauseDevice(b.dataset.dev, b)));
+  document.querySelectorAll('#now-devices [data-devch]').forEach((b) => (b.onclick = () => setDeviceChannels(b.dataset.devch, b)));
   const needs = rows.filter((r) => st(r) === 'review' && r.Approve !== true);
   $('#now-needs').innerHTML = needs.length ? `<div class="card need" data-row="${needs[needs.length - 1].row}">
     <div class="big">${needs.length}</div><div><b>${needs.length === 1 ? 'script needs' : 'scripts need'} your review</b></div>
@@ -374,9 +378,41 @@ function devicesHtml(now = Date.now()) {
     const doing = !on ? 'off, last seen ' + ago(b.at, now)
       : (b.row ? 'row ' + Number(b.row) + (b.job && STAGES[b.job.stage] ? ': ' + STAGES[b.job.stage] : '') : 'idle') + (off ? ', paused' : '');
     const btn = caps.devicePause ? `<button class="ghost small" data-dev="${esc(b.device)}">${off ? 'Resume' : 'Pause'}</button>` : '';
-    return `<div class="dev"><span class="dot ${on ? 'on' : ''}"></span><b>${esc(b.device)}</b><span class="muted">${esc(doing)}</span>${btn}</div>`;
+    const chans = devChannels(b.device);
+    const chanLine = caps.deviceChannels ? `<div class="dev-ch muted">Channels: ${esc(chans.length ? chans.map(chanName).join(', ') : 'all')}
+      <button class="link" data-devch="${esc(b.device)}">Change</button></div>` : '';
+    return `<div class="dev"><span class="dot ${on ? 'on' : ''}"></span><b>${esc(b.device)}</b><span class="muted">${esc(doing)}</span>${btn}</div>${chanLine}`;
   };
   return `<div class="card"><div class="muted">Devices</div>${list.map(line).join('')}</div>`;
+}
+// the channels a laptop renders ([] = every channel), set from the Devices card
+function devChannels(name) {
+  const k = Object.keys(deviceChannels).find((d) => d.toLowerCase() === String(name || '').toLowerCase());
+  return k && Array.isArray(deviceChannels[k]) ? deviceChannels[k].map(String) : [];
+}
+// no laptop that has checked in will start a new job of this channel (every one has a list without it)
+function noLaptopTakes(r) {
+  const ch = chanOf(r);
+  const list = deviceList();
+  if (!caps.deviceChannels || !ch || !list.length || !['', 'local-script'].includes(st(r))) return false;
+  if (r.Device && list.some((b) => String(b.device).toLowerCase() === String(r.Device).toLowerCase())) return false; // handed to one
+  return list.every((b) => { const c = devChannels(b.device); return c.length && !c.includes(ch); });
+}
+async function setDeviceChannels(name, b) {
+  const now = devChannels(name).join(', ');
+  const known = channelList.map((c) => c.name).join(', ');
+  const typed = prompt(`Channels ${name} renders, separated by commas. Leave empty for every channel.` +
+    (known ? ` Known: ${known}.` : ''), now);
+  if (typed === null) return;
+  b.disabled = true;
+  try {
+    const r = await api('device_channels', { device: name, channels: typed.split(/[\s,]+/).filter(Boolean) });
+    deviceChannels = r.deviceChannels && typeof r.deviceChannels === 'object' ? r.deviceChannels : deviceChannels;
+    const c = devChannels(name);
+    msg($('#now-msg'), c.length ? `${name} now starts only ${c.map(chanName).join(', ')} jobs. A job you hand to it is still taken.`
+      : `${name} takes every channel again.`, 'ok');
+    renderNow();
+  } catch (e) { msg($('#now-msg'), e.message, 'err'); b.disabled = false; }
 }
 const devPaused = (name) => pausedDevices.some((d) => d.toLowerCase() === String(name || '').toLowerCase());
 // Pause one device: its current job finishes, it starts nothing new; the other devices carry on
@@ -689,6 +725,7 @@ async function moveJob(r, to, b) {
 function needsYou(r, now = Date.now()) {
   const s = st(r);
   if (s === 'review' && r.Approve !== true) return 'the script waits for your approval';
+  if (noLaptopTakes(r)) return 'no laptop takes its channel: change a laptop\'s channels on Now';
   if (s === 'failed' && now - Date.parse(r.Updated) < 24 * 3600e3) return 'it failed, retry or move it';
   if (s === 'cloud' && jobPower(r, now).overdue) return 'Kaggle has not started it';
   return '';

@@ -64,3 +64,4 @@ button.small{padding:7px 12px;font-size:14px}
 .view{animation:in .18s ease-out}
 @keyframes in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.bar i{transition:none}.view{animation:none}button{transition:none}}
+.dev-ch{margin:2px 0 4px 20px;font-size:13px}.dev-ch .link{font-size:13px;padding:0 4px}
