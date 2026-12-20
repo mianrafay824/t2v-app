@@ -52,11 +52,33 @@
     <label id="n-route-wrap" hidden>Render on<select id="n-route">
       <option value="cloud">Kaggle (cloud)</option>
       <option value="laptop">Laptop (you approve the script first)</option></select></label>
+    <label id="n-dev-wrap" hidden>Laptop<select id="n-dev"><option value="">Auto (the first free laptop)</option></select></label>
     <label>Script <span class="muted">(paste a finished script; leave empty to have the laptop write it)</span>
       <textarea id="n-script" rows="10" placeholder="Paste your finished script here"></textarea></label>
     <p class="muted" id="n-count"></p>
     <button id="submit">Send</button>
     <p id="n-msg" class="msg"></p>
+
+    <div id="nc" hidden>
+      <h2>New channel</h2>
+      <p class="muted">Every laptop sets it up by itself within a minute or two: folder, voice, colour, thumbnails, ChatGPT prompt, banner and profile picture. Leave voice and colour on Auto to get ones no other channel uses.</p>
+      <div class="row">
+        <label>Folder name<input id="nc-name" maxlength="40" placeholder="deep-ocean" autocapitalize="off"></label>
+        <label>Name on YouTube<input id="nc-display" maxlength="60" placeholder="Deep Ocean"></label>
+      </div>
+      <label>Niche<select id="nc-preset"><option value="">Pick one, or describe it below</option><option value="weather">Weather and natural hazards</option><option value="space">Space and spaceflight</option><option value="ancient">Ancient history and archaeology</option><option value="history">Modern history and war</option><option value="science">Science and technology</option><option value="nature">Nature, animals and oceans</option><option value="money">Money, business and the economy</option><option value="disasters">Disasters, crimes and mysteries</option><option value="geography">Geography, countries and travel</option><option value="sports">Sports</option><option value="general">General explainer</option></select></label>
+      <label>What it is about <span class="muted">(optional once a niche is picked)</span><input id="nc-niche" maxlength="160" placeholder="mysteries of the deep ocean"></label>
+      <div class="row">
+        <label>Voice<select id="nc-voice"><option value="">Auto</option><option value="bm_george">George (British)</option><option value="am_michael">Michael</option><option value="bm_fable">Fable (British)</option><option value="am_fenrir">Fenrir</option><option value="am_puck">Puck</option><option value="am_onyx">Onyx (deep)</option><option value="bm_lewis">Lewis (British)</option><option value="bm_daniel">Daniel (British)</option><option value="am_eric">Eric</option><option value="am_liam">Liam</option><option value="am_echo">Echo</option><option value="am_adam">Adam</option></select></label>
+        <label>Colour<input id="nc-accent" maxlength="7" placeholder="Auto, or #26a69a"></label>
+      </div>
+      <div class="row">
+        <label>Minutes<input id="nc-min" type="number" min="1" max="60" placeholder="niche's usual"></label>
+        <label>Audience <span class="muted">(optional)</span><input id="nc-aud" maxlength="160" placeholder="adults 18-65"></label>
+      </div>
+      <button id="nc-go">Add channel</button>
+      <p id="nc-msg" class="msg"></p>
+    </div>
   </section>
 
   <section id="v-queue" class="view" hidden>
