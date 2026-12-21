@@ -24,6 +24,12 @@ Needs the `submit` and `files` actions in `sheet/apps_script.gs` of the topic2vi
   from the channels already in the queue.
 - Quality check: a finished laptop video carries a QA result in its Stats (passed, worth a look, failed, with the
   reasons). Done jobs show it in the list, the job screen lists the reasons.
+- New channel (New tab, under Send): folder name, niche (pick one or describe it), and optional name on YouTube,
+  voice, colour, length and audience. Every laptop then sets the channel up by itself within a minute or two: its own
+  voice and colour, the niche's thumbnail layout, a ChatGPT prompt, banner and profile picture. Needs topic2video's
+  `sheet/apps_script.gs` with `new_channel`; with an older Sheet script the form stays hidden.
+- Laptop (New video, with the same Sheet script): pick which laptop renders the job, or Auto for the first free one.
+  If the picked laptop is off for 30 minutes, another one takes the job.
 - New: paste a finished script and pick where it renders: Kaggle, or the laptop (you approve the imported script first;
   the Channel must match the script's CHANNEL: line). Or give a topic only, so the laptop writes the script.
   The laptop choice appears only when the deployed backend has the laptop route (topic2video PR 29).

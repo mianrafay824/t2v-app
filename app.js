@@ -103,15 +103,16 @@ function showRoute() {
     $('#n-route option[value=cloud]').textContent = caps.cloudReady ? 'Kaggle (cloud)' : 'Kaggle (not set up yet: jobs would wait)';
     if (!routeTouched) $('#n-route').value = caps.cloudReady ? 'cloud' : 'laptop';
   }
-  countWords();
+  countWords();  fillDevicePick();
 }
 $('#n-script').oninput = () => {
   // fill the channel from the script's CHANNEL: line when it is empty, so a pasted script needs no extra typing
   const m = $('#n-script').value.match(/^[ \t#>*_]*CHANNEL[ \t*_]*[:–-][ \t*_]*([a-z0-9_-]+)/im);
   if (m && !$('#n-channel').value.trim()) $('#n-channel').value = m[1].toLowerCase();
   countWords();
+  fillDevicePick();
 };
-$('#n-route').onchange = () => { routeTouched = true; countWords(); };
+$('#n-route').onchange = () => { routeTouched = true; countWords(); fillDevicePick(); };
 $('#n-channel').onchange = channelPicked;
 $('#n-channel').oninput = newChannelHint;
 $('#n-min').oninput = () => { $('#n-min').dataset.touched = '1'; };
@@ -123,9 +124,13 @@ $('#submit').onclick = async () => {
   try {
     const p = { title: $('#n-title').value, channel: $('#n-channel').value.trim().toLowerCase(), minutes: $('#n-min').value, voice: $('#n-voice').value, script: $('#n-script').value };
     if (route()) p.route = route();
+    const dev = pickedDevice();
+    if (dev) p.device = dev;
     if (p.route === 'laptop' && !p.channel) throw new Error('Pick the channel for a laptop render (the same as the CHANNEL: line in the script).');
     const r = await api('submit', p);
+    const to = r.device ? `Sent to ${r.device} (row ${r.row}). If ${r.device} is off for 30 minutes, another laptop takes it.` : '';
     msg($('#n-msg'), r.route === 'cloud' ? `Queued for Kaggle (row ${r.row}). Waiting for Apps Script to hand it to Kaggle.`
+      : to ? to + (p.script ? ' It imports the script, then waits for your approval in Queue.' : '')
       : p.script ? `Sent to the laptop (row ${r.row}). It imports the script, then waits for your approval in Queue.`
       : `Queued for the laptop (row ${r.row}).`, 'ok');
     $('#n-title').value = ''; $('#n-script').value = ''; countWords();
@@ -263,6 +268,8 @@ async function load() {
     devices = Array.isArray(d.workers) ? d.workers : [];
     channelList = Array.isArray(d.channels) ? d.channels.filter((c) => c && c.name) : [];
     fillChannels();
+    fillDevicePick();
+    fillChannelForm();
     sheetProblem = String(d.sheetProblem || '');
     paused = Boolean(d.paused);
     pausedDevices = Array.isArray(d.pausedDevices) ? d.pausedDevices.map(String) : [];
@@ -622,8 +629,71 @@ function newChannelHint() {
   const el = $('#n-chan-hint');
   if (!el) return;
   const name = $('#n-channel').value.trim().toLowerCase();
-  el.textContent = name && channelList.length && !chanInfo(name) ? 'New channel: the laptop sets up its folder when the job starts.' : '';
+  const c = chanInfo(name);
+  if (c && c.requested && !(c.devices || []).length) el.textContent = 'This channel is being set up: the laptops make it within a minute or two.';
+  else el.textContent = name && channelList.length && !c ? (caps.newChannel
+    ? 'New channel: add it under New channel below first, so it gets its own voice and look. Sent now, the laptop sets up a plain one.'
+    : 'New channel: the laptop sets up its folder when the job starts.') : '';
 }
+
+// ---------- which laptop renders a new job (backend capability "pickDevice"); Auto = the first free laptop ----------
+function fillDevicePick() {
+  const wrap = $('#n-dev-wrap'), sel = $('#n-dev');
+  if (!wrap || !sel) return;
+  const list = deviceList().map((b) => String(b.device)).filter(Boolean);
+  wrap.hidden = !caps.pickDevice || !list.length || route() === 'cloud';
+  const keep = sel.value;
+  const now = Date.now();
+  sel.innerHTML = '<option value="">Auto (the first free laptop)</option>' + list.map((d) => {
+    const b = deviceList().find((x) => String(x.device) === d);
+    const note = !deviceOn(b, now) ? ' (off now)' : devPaused(d) ? ' (paused)' : '';
+    return `<option value="${esc(d)}">${esc(d + note)}</option>`;
+  }).join('');
+  sel.value = list.includes(keep) ? keep : '';
+}
+const pickedDevice = () => (caps.pickDevice && route() !== 'cloud' && $('#n-dev') ? $('#n-dev').value : '');
+
+// ---------- New channel form (backend capability "newChannel"): every laptop sets the channel up by itself ----------
+const CHANNEL_NAME = /^[a-z0-9][a-z0-9_-]{1,39}$/;
+function fillChannelForm() {
+  const box = $('#nc');
+  if (!box) return;
+  box.hidden = !caps.newChannel;
+}
+async function addChannel() {
+  const b = $('#nc-go');
+  const v = (id) => String($(id).value || '').trim();
+  const p = { name: v('#nc-name').toLowerCase(), display: v('#nc-display'), preset: v('#nc-preset'), niche: v('#nc-niche'),
+    voice: v('#nc-voice'), accent: v('#nc-accent').toLowerCase(), minutes: v('#nc-min'), audience: v('#nc-aud') };
+  if (p.accent && !p.accent.startsWith('#')) p.accent = '#' + p.accent;
+  if (!CHANNEL_NAME.test(p.name)) return msg($('#nc-msg'), 'Folder name: 2-40 characters, lowercase letters, digits, - or _ (for example deep-ocean).', 'err');
+  if (!p.preset && !p.niche) return msg($('#nc-msg'), 'Pick a niche, or say what the channel is about.', 'err');
+  if (chanInfo(p.name)) return msg($('#nc-msg'), `There is already a channel named ${p.name}.`, 'err');
+  b.disabled = true;
+  msg($('#nc-msg'), 'Adding…');
+  try {
+    const r = await api('new_channel', p);
+    if (Array.isArray(r.channels)) channelList = r.channels.filter((c) => c && c.name);
+    fillChannels();
+    renderChips();
+    const c = r.channel || {};
+    msg($('#nc-msg'), `${c.display || p.name} added (voice ${c.voice || 'auto'}, colour ${c.accent || 'auto'}). ` +
+      'Each laptop sets it up within a minute or two. Its ChatGPT prompt and banner are in the channel folder on each laptop.', 'ok');
+    ['#nc-name', '#nc-display', '#nc-niche', '#nc-accent', '#nc-min', '#nc-aud'].forEach((id) => { $(id).value = ''; });
+    $('#nc-preset').value = ''; $('#nc-voice').value = '';
+    $('#n-channel').value = p.name;
+    channelPicked();
+  } catch (e) { msg($('#nc-msg'), e.message, 'err'); }
+  b.disabled = false;
+}
+if ($('#nc-go')) $('#nc-go').onclick = addChannel;
+// typing the name on YouTube fills a folder name when it is still empty
+if ($('#nc-display')) $('#nc-display').oninput = () => {
+  const n = $('#nc-name');
+  if (n.dataset.touched) return;
+  n.value = $('#nc-display').value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+};
+if ($('#nc-name')) $('#nc-name').oninput = () => { $('#nc-name').dataset.touched = '1'; };
 
 // ---------- one job's controls: pause, resume, reject, hand over (backend capability "jobControl") ----------
 // Laptop statuses a job can be paused from (writing uses Claude, so it finishes first); see sheet/apps_script.gs
