@@ -28,6 +28,9 @@ Needs the `submit` and `files` actions in `sheet/apps_script.gs` of the topic2vi
   voice, colour, length and audience. Every laptop then sets the channel up by itself within a minute or two: its own
   voice and colour, the niche's thumbnail layout, a ChatGPT prompt, banner and profile picture. Needs topic2video's
   `sheet/apps_script.gs` with `new_channel`; with an older Sheet script the form stays hidden.
+- Auto-update (topic2video's Sheet script with `update_ctl`): the Devices card shows the code each laptop runs and
+  its update state (for example `3f2a1c9 trial`), with Undo update: that laptop goes back to the code it had before
+  its last auto-update, between jobs, and skips that update until a newer one. With an older Sheet script it stays hidden.
 - Laptop (New video, with the same Sheet script): pick which laptop renders the job, or Auto for the first free one.
   If the picked laptop is off for 30 minutes, another one takes the job.
 - New: paste a finished script and pick where it renders: Kaggle, or the laptop (you approve the imported script first;

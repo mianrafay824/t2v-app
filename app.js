@@ -356,6 +356,7 @@ function renderNow() {
   if (dbox) dbox.innerHTML = fresh ? devicesHtml() : '';
   document.querySelectorAll('#now-devices [data-dev]').forEach((b) => (b.onclick = () => pauseDevice(b.dataset.dev, b)));
   document.querySelectorAll('#now-devices [data-devch]').forEach((b) => (b.onclick = () => setDeviceChannels(b.dataset.devch, b)));
+  document.querySelectorAll('#now-devices [data-undo]').forEach((b) => (b.onclick = () => undoUpdate(b.dataset.undo, b)));
   const needs = rows.filter((r) => st(r) === 'review' && r.Approve !== true);
   $('#now-needs').innerHTML = needs.length ? `<div class="card need" data-row="${needs[needs.length - 1].row}">
     <div class="big">${needs.length}</div><div><b>${needs.length === 1 ? 'script needs' : 'scripts need'} your review</b></div>
@@ -385,12 +386,14 @@ function devicesHtml(now = Date.now()) {
     const doing = !on ? 'off, last seen ' + ago(b.at, now)
       : (b.row ? 'row ' + Number(b.row) + (b.job && STAGES[b.job.stage] ? ': ' + STAGES[b.job.stage] : '') : 'idle') + (off ? ', paused' : '');
     const btn = caps.devicePause ? `<button class="ghost small" data-dev="${esc(b.device)}">${off ? 'Resume' : 'Pause'}</button>` : '';
+    const code = caps.updateCtl && b.code ? `<div class="dev-ch muted">Code ${esc(b.code)}
+      <button class="link" data-undo="${esc(b.device)}">Undo update</button></div>` : '';
     const hl = healthLine(b);
     const health = hl ? `<div class="dev-ch ${hl.low ? 'low' : 'muted'}">${esc(hl.text)}</div>` : '';
     const chans = devChannels(b.device);
     const chanLine = caps.deviceChannels ? `<div class="dev-ch muted">Channels: ${esc(chans.length ? chans.map(chanName).join(', ') : 'all')}
       <button class="link" data-devch="${esc(b.device)}">Change</button></div>` : '';
-    return `<div class="dev"><span class="dot ${on ? 'on' : ''}"></span><b>${esc(b.device)}</b><span class="muted">${esc(doing)}</span>${btn}</div>${health}${chanLine}`;
+    return `<div class="dev"><span class="dot ${on ? 'on' : ''}"></span><b>${esc(b.device)}</b><span class="muted">${esc(doing)}</span>${btn}</div>${health}${code}${chanLine}`;
   };
   return `<div class="card"><div class="muted">Devices</div>${list.map(line).join('')}</div>`;
 }
@@ -434,6 +437,15 @@ async function setDeviceChannels(name, b) {
     msg($('#now-msg'), c.length ? `${name} now starts only ${c.map(chanName).join(', ')} jobs. A job you hand to it is still taken.`
       : `${name} takes every channel again.`, 'ok');
     renderNow();
+  } catch (e) { msg($('#now-msg'), e.message, 'err'); b.disabled = false; }
+}
+// Undo update: the laptop goes back to the code it had before its last auto-update (between jobs), and skips that update
+async function undoUpdate(name, b) {
+  if (!confirm(`Take ${name} back to the code it had before its last update? It does this between jobs.`)) return;
+  b.disabled = true;
+  try {
+    await api('update_ctl', { device: name, op: 'undo' });
+    msg($('#now-msg'), `${name} goes back to its earlier code when its current job ends.`, 'ok');
   } catch (e) { msg($('#now-msg'), e.message, 'err'); b.disabled = false; }
 }
 const devPaused = (name) => pausedDevices.some((d) => d.toLowerCase() === String(name || '').toLowerCase());
