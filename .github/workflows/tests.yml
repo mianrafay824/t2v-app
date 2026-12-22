@@ -1,0 +1,26 @@
+# Runs every test on every push and pull request: the mocked-DOM tests and the real-browser test (headless Chrome,
+# already on GitHub's Ubuntu machines). No libraries, no secrets, no Sheet.
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Tests
+        run: |
+          bad=""
+          for f in tests/*.cjs; do echo "== $f"; node "$f" || bad="$bad $f"; done
+          if [ -n "$bad" ]; then echo "Failed:$bad"; exit 1; fi
