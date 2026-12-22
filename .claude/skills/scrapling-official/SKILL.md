@@ -1,5 +1,6 @@
 ---
 name: scrapling-official
+disable-model-invocation: true
 description: Scrape web pages using Scrapling with HTTP requests, stealth browsers, JavaScript rendering, browser actions, API response capture, concurrent spiders, and adaptive parsing. Use when asked to scrape, crawl, or extract data from websites; web_fetch fails; the site has anti-bot protections; write Python code to scrape/crawl; or write spiders.
 version: "0.5.4"
 license: Complete terms in LICENSE.txt

@@ -19,6 +19,7 @@ Copied on 2026-12-22 from the exact commits below. Nothing here updates itself.
 - Left out: every plugin hook and MCP server, so nothing runs by itself. Skills run only when used.
 - Main tool installs pinned: rea-agents 7.1.0, graphifyy 0.9.132, scrapling 0.5.4, @playwright/mcp 0.0.88.
 - last30days: unused demo media (`assets/`) removed.
+- Manual only (`disable-model-invocation: true` added to SKILL.md) to save tokens: hallmark, humanizer, reverse-engineer-anything, graphify, taste, scrapling-official, diagram-design. Start them with `/name`; delete that line to make one automatic.
 
 ## Rules
 - last30days: answer No to reading browser cookies, and do not run `--install-hooks`. Its optional extras (yt-dlp, Digg, Grok CLI) are not pinned.

@@ -1,5 +1,6 @@
 ---
 name: taste
+disable-model-invocation: true
 description: >-
   Reverse-engineer the design taste of any website. Given a URL, captures DOM data
   and a screenshot via real browser, then runs a 4-step analysis to produce
