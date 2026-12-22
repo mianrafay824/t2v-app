@@ -20,6 +20,8 @@ let powerFreshUntil = 0;
 let powerTimeout = null;
 let loadSequence = 0;
 let openRow = null;
+let lastOk = Number(localStorage.t2vLastOk) || 0; // when the Sheet last answered a list (kept on this device)
+let lastError = ''; // why the last list failed ('' after a good one)
 const POWER_FRESH_MS = 45000;
 const KAGGLE_WAIT_MS = 30 * 60000;
 
@@ -41,13 +43,17 @@ async function api(action, params = {}) {
   } finally { if (t) clearTimeout(t); }
   const data = await r.json().catch(() => ({ error: 'The Sheet did not answer with data (check the URL and deployment access "Anyone").' }));
   if (!data || typeof data !== 'object') throw new Error('The Sheet sent an answer this app does not understand.');
+  // the job is no longer on the row the app saw (the Sheet was sorted or rows were deleted): nothing was changed there
+  if (data.moved) setTimeout(() => load(), 0);
   if (data.error) throw new Error(typeof data.error === 'string' ? data.error : 'The Sheet reported a problem.');
   return data;
 }
 const API_TIMEOUT_MS = 60000;
 // only real web links open from a job (a typed "javascript:" link in a Sheet cell could read the saved secret)
 const safeUrl = (u) => (/^https:\/\/[^\s"'<>]+$/i.test(String(u || '').trim()) ? String(u).trim() : '');
-const update = (row, fields) => api('update', { row, fields: JSON.stringify(fields) });
+// a job's row plus its permanent id (newer Sheet scripts): the Sheet refuses the action if that row now holds another job
+const jobRef = (r) => (r && r.JobId ? { row: r.row, job_id: String(r.JobId) } : { row: r.row });
+const update = (r, fields) => api('update', { ...jobRef(r), fields: JSON.stringify(fields) });
 
 // ---------- views ----------
 function show(name) {
@@ -91,13 +97,14 @@ $('#save').onclick = async () => {
 // ---------- new video ----------
 const countWords = () => {
   const w = ($('#n-script').value.match(/\S+/g) || []).length;
-  const where = route() === 'laptop' ? 'Keep the laptop awake while it imports and renders. It waits for your approval first.' : 'Kaggle renders this job. This job does not need your laptop.';
+  const where = route() === 'laptop' ? `Keep ${newJobLaptops()} awake while it imports and renders. It waits for your approval first.` : 'Kaggle renders this job. This job does not need your laptop.';
   $('#n-count').textContent = w ? `${w} words ≈ ${(w / 160).toFixed(1)} min at a normal pace. ${where}` : 'No script: the laptop will write one from the title, then wait for your approval.';
 };
 // the laptop route needs the updated backend (sheet/apps_script.gs with laptopScript); older ones only know Kaggle
 const route = () => (caps.laptopScript && $('#n-script').value.trim() ? $('#n-route').value : '');
 function showRoute() {
-  $('#n-route-wrap').hidden = !caps.laptopScript;
+  // only a pasted script has a choice: a topic alone is always written and rendered on a laptop
+  $('#n-route-wrap').hidden = !caps.laptopScript || !$('#n-script').value.trim();
   // newer backends say whether Kaggle is set up (keys + cloudTick trigger); never default a script into a dead route
   if ('cloudReady' in caps) {
     $('#n-route option[value=cloud]').textContent = caps.cloudReady ? 'Kaggle (cloud)' : 'Kaggle (not set up yet: jobs would wait)';
@@ -109,13 +116,65 @@ $('#n-script').oninput = () => {
   // fill the channel from the script's CHANNEL: line when it is empty, so a pasted script needs no extra typing
   const m = $('#n-script').value.match(/^[ \t#>*_]*CHANNEL[ \t*_]*[:–-][ \t*_]*([a-z0-9_-]+)/im);
   if (m && !$('#n-channel').value.trim()) $('#n-channel').value = m[1].toLowerCase();
-  countWords();
-  fillDevicePick();
+  showRoute();
+  saveDraft();
 };
-$('#n-route').onchange = () => { routeTouched = true; countWords(); fillDevicePick(); };
-$('#n-channel').onchange = channelPicked;
-$('#n-channel').oninput = newChannelHint;
-$('#n-min').oninput = () => { $('#n-min').dataset.touched = '1'; };
+$('#n-route').onchange = () => { routeTouched = true; countWords(); fillDevicePick(); saveDraft(); };
+$('#n-channel').onchange = () => { channelPicked(); saveDraft(); };
+$('#n-channel').oninput = () => { newChannelHint(); saveDraft(); };
+$('#n-min').oninput = () => { $('#n-min').dataset.touched = '1'; saveDraft(); };
+$('#n-title').oninput = saveDraft;
+$('#n-voice').onchange = saveDraft;
+$('#n-dev').onchange = () => { countWords(); saveDraft(); };
+
+// ---------- the New video draft: kept on this device until it is sent, so a reload or a closed app loses nothing ----------
+const DRAFT_FIELDS = { title: '#n-title', channel: '#n-channel', minutes: '#n-min', voice: '#n-voice', script: '#n-script', route: '#n-route', device: '#n-dev' };
+let draftPending = null; // {id, sig}: the submit id of a send that got no clear answer, reused when the same video is sent again
+let draftDevice = ''; // a laptop picked in the saved draft, set once the laptops are known
+function saveDraft() {
+  try {
+    const d = { routeTouched, minTouched: Boolean($('#n-min').dataset.touched), pending: draftPending };
+    Object.entries(DRAFT_FIELDS).forEach(([k, id]) => { d[k] = String($(id).value ?? ''); });
+    if (!d.title.trim() && !d.script.trim() && !d.pending) { clearDraft(); return; }
+    localStorage.t2vDraft = JSON.stringify(d);
+  } catch (e) {} // storage full or blocked: the form still works, it is just not kept
+}
+function clearDraft() {
+  try { if (typeof localStorage.removeItem === 'function') localStorage.removeItem('t2vDraft'); else delete localStorage.t2vDraft; } catch (e) {}
+}
+function restoreDraft() {
+  let d = null;
+  try { d = JSON.parse(localStorage.t2vDraft || 'null'); } catch (e) { d = null; }
+  if (!d || typeof d !== 'object') return false;
+  Object.entries(DRAFT_FIELDS).forEach(([k, id]) => { if (typeof d[k] === 'string' && k !== 'device') $(id).value = d[k]; });
+  draftDevice = typeof d.device === 'string' ? d.device : '';
+  routeTouched = Boolean(d.routeTouched);
+  if (d.minTouched) $('#n-min').dataset.touched = '1';
+  draftPending = d.pending && typeof d.pending.id === 'string' && typeof d.pending.sig === 'string' ? d.pending : null;
+  return true;
+}
+// a short fingerprint of what is being sent: a changed video gets a new submit id, the same one keeps its id
+function sigOf(text) {
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+  return h.toString(36) + '.' + text.length;
+}
+function newSubmitId() {
+  const c = typeof crypto !== 'undefined' && crypto ? crypto : null;
+  if (c && typeof c.randomUUID === 'function') return 's' + c.randomUUID().replace(/-/g, '').slice(0, 24);
+  return 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 8);
+}
+// one submit id per video: sending again after a timeout reuses it, so the Sheet (with submitId) never adds it twice
+function submitIdFor(p) {
+  const sig = sigOf(JSON.stringify([p.title, p.channel, p.minutes, p.voice, p.script, p.route || '', p.device || '']));
+  if (!draftPending || draftPending.sig !== sig) draftPending = { id: newSubmitId(), sig };
+  saveDraft();
+  return draftPending.id;
+}
+if (restoreDraft() && ($('#n-title').value.trim() || $('#n-script').value.trim())) {
+  msg($('#n-msg'), draftPending ? 'Your draft is back. It may have reached the Sheet already: Send again does not add it twice.'
+    : 'Your unsent draft is back.');
+}
 countWords();
 $('#submit').onclick = async () => {
   const b = $('#submit');
@@ -127,13 +186,16 @@ $('#submit').onclick = async () => {
     const dev = pickedDevice();
     if (dev) p.device = dev;
     if (p.route === 'laptop' && !p.channel) throw new Error('Pick the channel for a laptop render (the same as the CHANNEL: line in the script).');
+    p.submit_id = submitIdFor(p);
     const r = await api('submit', p);
+    draftPending = null;
     const to = r.device ? `Sent to ${r.device} (row ${r.row}). If ${r.device} is off for 30 minutes, another laptop takes it.` : '';
     msg($('#n-msg'), r.route === 'cloud' ? `Queued for Kaggle (row ${r.row}). Waiting for Apps Script to hand it to Kaggle.`
       : to ? to + (p.script ? ' It imports the script, then waits for your approval in Queue.' : '')
       : p.script ? `Sent to the laptop (row ${r.row}). It imports the script, then waits for your approval in Queue.`
       : `Queued for the laptop (row ${r.row}).`, 'ok');
-    $('#n-title').value = ''; $('#n-script').value = ''; countWords();
+    if (r.duplicate) msg($('#n-msg'), `This video was already in the queue (row ${r.row}), so it was not added twice.`, 'ok');
+    $('#n-title').value = ''; $('#n-script').value = ''; clearDraft(); showRoute();
   } catch (e) { msg($('#n-msg'), e.message, 'err'); }
   b.disabled = false;
 };
@@ -145,11 +207,34 @@ const POWER_CLOUD = new Set(['cloud', 'cloud-queued', 'cloud-rendering']);
 const POWER_LOCAL = new Set(['', 'queued', 'local-script', 'importing', 'planning', 'writing', 'review', 'approved', 'rendering']);
 // "uploaded" (the Uploaded button): the laptop deletes the video's big files, then writes a Notes line starting "Uploaded."
 const cleared = (r) => /^Uploaded\./.test(String(r.Notes || ''));
+// the laptops a job needs, by name: the one that has it (or it was sent to), else the laptops that are on now (any of
+// them may take it), else every laptop that has checked in. [] when the Sheet script reports no named laptops.
+function namedDevices() {
+  if (caps.devices && devices.length) return devices.filter((b) => b && b.device);
+  return worker && worker.device ? [worker] : [];
+}
+function laptopsFor(r, now = Date.now()) {
+  const known = namedDevices();
+  if (!known.length) return [];
+  if (r && String(r.Device || '').trim()) return [String(r.Device).trim()];
+  const live = r && known.find((b) => deviceOn(b, now) && b.row === r.row);
+  if (live) return [String(live.device)];
+  const on = known.filter((b) => deviceOn(b, now) && !devPaused(b.device));
+  return (on.length ? on : known).map((b) => String(b.device));
+}
+const nameList = (names, joiner) => (names.length < 2 ? names[0] || ''
+  : names.slice(0, -1).join(', ') + ' ' + joiner + ' ' + names[names.length - 1]);
+const laptopWord = (r, now) => nameList(laptopsFor(r, now), 'or') || 'the laptop';
+// New video: the laptop picked, else the ones that are on now
+function newJobLaptops() {
+  const dev = pickedDevice();
+  return dev || laptopWord(null);
+}
 function jobPower(r, now = Date.now()) {
   const s = st(r);
   if (s === 'uploaded') return cleared(r) ? { kind: 'idle', text: 'Laptop not needed for this job now.' }
-    : { kind: 'local', text: 'Keep the laptop on: it deletes this video\'s files within about 2 minutes.' };
-  if (s === 'rejected' && rejectedVideo(r)) return { kind: 'local', text: 'Keep the laptop on: it deletes this video\'s files within about 2 minutes.' };
+    : { kind: 'local', text: `Keep ${laptopWord(r, now)} on: it deletes this video's files within about 2 minutes.` };
+  if (s === 'rejected' && rejectedVideo(r)) return { kind: 'local', text: `Keep ${laptopWord(r, now)} on: it deletes this video's files within about 2 minutes.` };
   if (POWER_TERMINAL.has(s)) return { kind: 'idle', text: 'Laptop not needed for this job now.' };
   if (s === 'held') return { kind: 'idle', text: 'Paused: no laptop needed until you press Resume job.' };
   if (POWER_CLOUD.has(s)) {
@@ -161,8 +246,8 @@ function jobPower(r, now = Date.now()) {
   if (POWER_LOCAL.has(s)) return {
     kind: 'local',
     text: s === 'review' && r.Approve !== true
-      ? 'Waiting for approval. Keep the laptop awake when you approve to start rendering.'
-      : 'Keep the laptop awake for this job.'
+      ? `Waiting for approval. Keep ${laptopWord(r, now)} awake when you approve to start rendering.`
+      : `Keep ${laptopWord(r, now)} awake for this job.`
   };
   return { kind: 'unknown', text: 'Laptop requirement unknown. Check this job before shutting down.' };
 }
@@ -170,8 +255,20 @@ function queuePower(jobs, fresh, now = Date.now()) {
   if (!fresh) return ['Checking laptop requirements. Don’t shut down based on an old queue.', ''];
   if (sheetProblem) return [sheetProblem + ' The list below may show the wrong values.', 'err'];
   const info = jobs.map((r) => jobPower(r, now));
-  const local = info.filter((p) => p.kind === 'local').length;
-  if (local) return ['Keep the laptop awake: ' + local + (local === 1 ? ' job needs it.' : ' jobs need it.'), 'err'];
+  const localJobs = jobs.filter((r, i) => info[i].kind === 'local');
+  const local = localJobs.length;
+  const jobsText = (n) => n + (n === 1 ? ' job needs ' : ' jobs need ');
+  if (local && !namedDevices().length) return ['Keep the laptop awake: ' + jobsText(local) + 'it.', 'err'];
+  if (local) {
+    // jobs that are on (or sent to) one laptop name it; the rest can go to any laptop that is on
+    const fixed = localJobs.filter((r) => String(r.Device || '').trim() || namedDevices().some((b) => deviceOn(b, now) && b.row === r.row));
+    const names = [...new Set(fixed.map((r) => laptopsFor(r, now)[0]))];
+    const loose = local - fixed.length;
+    const parts = [];
+    if (fixed.length) parts.push(`Keep ${nameList(names, 'and')} awake: ${jobsText(fixed.length)}${names.length > 1 ? 'them' : 'it'}.`);
+    if (loose) parts.push(`${fixed.length ? 'And ' : 'Keep '}${laptopWord(null, now)} awake: ${jobsText(loose)}the first free laptop.`);
+    return [parts.join(' '), 'err'];
+  }
   if (info.some((p) => p.kind === 'unknown')) return ['Can’t confirm you can turn the laptop off. Check the jobs with unknown status.', 'err'];
   return ['Laptop can be off for these queued jobs. Check for any renders started outside T2V Studio.', 'ok'];
 }
@@ -276,6 +373,9 @@ async function load() {
     deviceChannels = d.deviceChannels && typeof d.deviceChannels === 'object' && !Array.isArray(d.deviceChannels) ? d.deviceChannels : {};
     loading = false;
     loadFailed = false;
+    lastError = '';
+    lastOk = Date.now();
+    try { localStorage.t2vLastOk = String(lastOk); } catch (e) {}
     showRoute();
     render();
     renderNow();
@@ -285,9 +385,11 @@ async function load() {
     if (seq !== loadSequence) return;
     loading = false;
     loadFailed = true;
+    lastError = e.message;
     powerFreshUntil = 0;
-    $('#sync').textContent = '';
+    $('#sync').textContent = 'not updated';
     $('#jobs').innerHTML = `<li class="msg err">${esc(e.message)}</li>`;
+    renderNow();
   }
   renderPower();
 }
@@ -344,7 +446,9 @@ function renderNow() {
   if (!box) return;
   const fresh = Date.now() < powerFreshUntil;
   const w = fresh ? workerState() : null;
-  msg($('#now-worker'), !fresh ? 'Checking the laptop…'
+  // the last list failed: say so with the time of the last good update, and show no old "devices on" or live jobs
+  if (!fresh && loadFailed) msg($('#now-worker'), offlineText(), 'err');
+  else msg($('#now-worker'), !fresh ? 'Checking the laptop…'
     : w ? w.text + (paused ? ' Queue is paused: the current job finishes, no new one starts.' : '')
     : 'Update the Sheet script to see the laptop here.', w ? (w.on && !paused ? 'ok' : 'err') : '');
   const pb = $('#pause');
@@ -361,6 +465,7 @@ function renderNow() {
   $('#now-needs').innerHTML = needs.length ? `<div class="card need" data-row="${needs[needs.length - 1].row}">
     <div class="big">${needs.length}</div><div><b>${needs.length === 1 ? 'script needs' : 'scripts need'} your review</b></div>
     <div class="muted">Oldest: ${esc(jobName(needs[needs.length - 1]))}</div></div>` : '';
+  if (!fresh && loadFailed && !rows.length) { $('#now-today').innerHTML = ''; return; }
   const today = rows.filter((r) => isToday(r.Updated));
   const n = (f) => today.filter(f).length;
   const waiting = rows.filter((r) => bucket(r) === 'active').length;
@@ -369,6 +474,14 @@ function renderNow() {
     <div><div class="big">${n((r) => st(r) === 'failed')}</div><div class="muted">failed today</div></div>
     <div><div class="big">${waiting}</div><div class="muted">in the queue</div></div></div>`;
   document.querySelectorAll('#v-now [data-row]').forEach((el) => (el.onclick = () => openJob(Number(el.dataset.row))));
+}
+function offlineText(now = Date.now()) {
+  const why = lastError || 'No connection to the Sheet.';
+  if (!lastOk) return `${why} No update has reached this device yet, so the laptops' state is unknown.`;
+  const d = new Date(lastOk);
+  const at = d.toDateString() === new Date(now).toDateString() ? d.toLocaleTimeString([], { timeStyle: 'short' })
+    : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  return `${why} Last good update ${at} (${ago(d.toISOString(), now)}). The laptops' state since then is unknown.`;
 }
 function renderJobLive() {
   const box = $('#j-live');
@@ -448,7 +561,7 @@ async function undoUpdate(name, b) {
     msg($('#now-msg'), `${name} goes back to its earlier code when its current job ends.`, 'ok');
   } catch (e) { msg($('#now-msg'), e.message, 'err'); b.disabled = false; }
 }
-const devPaused = (name) => pausedDevices.some((d) => d.toLowerCase() === String(name || '').toLowerCase());
+function devPaused(name) { return pausedDevices.some((d) => d.toLowerCase() === String(name || '').toLowerCase()); }
 // Pause one device: its current job finishes, it starts nothing new; the other devices carry on
 async function pauseDevice(name, b) {
   const on = !devPaused(name);
@@ -516,19 +629,19 @@ async function act(r, a, b) {
   b.disabled = true;
   msg(m, 'Working…');
   try {
-    if (a === 'approve') { await update(r.row, { Approve: true }); msg(m, 'Approved. The laptop renders it next.', 'ok'); }
+    if (a === 'approve') { await update(r, { Approve: true }); msg(m, 'Approved. The laptop renders it next.', 'ok'); }
     if (a === 'reject') {
-      if (caps.jobControl) await api('jobctl', { row: r.row, op: 'reject' }); else await update(r.row, { Status: 'rejected' });
+      if (caps.jobControl) await api('jobctl', { ...jobRef(r), op: 'reject' }); else await update(r, { Status: 'rejected' });
       msg(m, 'Rejected. It will not render. Retry brings it back.', 'ok');
     }
     // a pasted laptop script (Doc = Review) goes back to the laptop, a Kaggle job (Doc only) to Kaggle, a topic to the writer
     if (a === 'retry') {
       const noChannel = /not set up on this laptop|Channel '.*' is not set up/i.test(String(r.Notes || ''));
-      await update(r.row, { Status: r.Doc && r.Doc === r.Review ? 'local-script' : r.Doc ? 'cloud' : '', Notes: '' });
+      await update(r, { Status: r.Doc && r.Doc === r.Review ? 'local-script' : r.Doc ? 'cloud' : '', Notes: '' });
       msg(m, noChannel ? 'Queued again. The laptop sets up the channel first.' : 'Queued again.', 'ok');
     }
-    if (a === 'uploaded') { await update(r.row, { Status: 'uploaded' }); msg(m, 'Marked uploaded. The laptop deletes the video files within about 2 minutes.', 'ok'); }
-    if (a === 'files') { showFiles(await api('files', { row: r.row })); msg(m, ''); }
+    if (a === 'uploaded') { await update(r, { Status: 'uploaded' }); msg(m, 'Marked uploaded. The laptop deletes the video files within about 2 minutes.', 'ok'); }
+    if (a === 'files') { showFiles(await api('files', jobRef(r))); msg(m, ''); }
     if (a !== 'files') {
       await load();
       // show the job again with its new buttons (an Approve button stayed after approving)
@@ -654,7 +767,7 @@ function fillDevicePick() {
   if (!wrap || !sel) return;
   const list = deviceList().map((b) => String(b.device)).filter(Boolean);
   wrap.hidden = !caps.pickDevice || !list.length || route() === 'cloud';
-  const keep = sel.value;
+  const keep = sel.value || draftDevice;
   const now = Date.now();
   sel.innerHTML = '<option value="">Auto (the first free laptop)</option>' + list.map((d) => {
     const b = deviceList().find((x) => String(x.device) === d);
@@ -662,8 +775,9 @@ function fillDevicePick() {
     return `<option value="${esc(d)}">${esc(d + note)}</option>`;
   }).join('');
   sel.value = list.includes(keep) ? keep : '';
+  if (list.length) draftDevice = ''; // the saved pick is applied once the laptops are known
 }
-const pickedDevice = () => (caps.pickDevice && route() !== 'cloud' && $('#n-dev') ? $('#n-dev').value : '');
+function pickedDevice() { return caps.pickDevice && route() !== 'cloud' && $('#n-dev') ? $('#n-dev').value : ''; }
 
 // ---------- New channel form (backend capability "newChannel"): every laptop sets the channel up by itself ----------
 const CHANNEL_NAME = /^[a-z0-9][a-z0-9_-]{1,39}$/;
@@ -766,7 +880,7 @@ async function control(r, op, b) {
   b.disabled = true;
   msg(m, 'Working…');
   try {
-    const d = await api('jobctl', { row: r.row, op, ...(op === 'handoff' ? { to } : {}) });
+    const d = await api('jobctl', { ...jobRef(r), op, ...(op === 'handoff' ? { to } : {}) });
     await load();
     openJob(r.row);
     const stop = d.stopping ? ` ${d.device || 'The laptop'} stops it within a minute.` : '';
@@ -802,7 +916,7 @@ function moveQuestion(r, to) {
 async function moveJob(r, to, b) {
   const m = $('#j-msg');
   if (!confirm(moveQuestion(r, to))) return;
-  const p = { row: r.row, to };
+  const p = { ...jobRef(r), to };
   if (to === 'laptop' && !String(r.Channel || '').trim()) {
     const ch = prompt('Which channel? (the same as the CHANNEL: line in the script)', '');
     if (!ch || !ch.trim()) return;

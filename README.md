@@ -62,6 +62,15 @@ Needs the `submit` and `files` actions in `sheet/apps_script.gs` of the topic2vi
   only new jobs of those channels. A job nobody takes shows "no laptop takes this channel" and counts in Needs you.
 - Disk and charger (Devices card): each laptop's free disk and whether it is on the charger or on battery, in red when
   disk is under 20 GB or battery at 25% or less. The Sheet sends one phone alert when that happens (ntfy).
+- Now when the Sheet can't be reached: the error and the time of the last good update, and no old "devices on" data.
+- New video draft: kept on this device while you type, back after a reload or a closed app, cleared only after a good send.
+  Each video carries one submit id; sending again after a timeout reuses it, so the Sheet (topic2video's `sheet/apps_script.gs`
+  with `submitId`) never adds it twice. Render on shows only for a pasted script (a topic alone always goes to a laptop).
+- Job ids: with topic2video's Sheet script that has `jobIds`, every action on a job (Approve, Reject, Retry, Uploaded,
+  job controls, Move, files) carries the job's permanent id. If the Sheet was sorted or rows were deleted, the Sheet
+  refuses it ("This job moved to row N... Nothing was changed") and the app reads the queue again. Older scripts: as before.
+- "Keep ... awake" names the laptop: the one with the job (or it was sent to), else the laptops that are on.
+- Tests: `node tests/<name>.cjs`; GitHub runs all of them on every push, including a headless Chrome test of Now offline.
 - New: a channel typed that no device has yet says "New channel: the laptop sets up its folder when the job starts."
 - Needs you: a red count on the Queue button (and on the installed app's icon where the phone supports it) for scripts waiting
   for approval, jobs that failed in the last 24 h, and Kaggle jobs not started after 30 minutes. Filter "Needs you" lists them.
